@@ -26,16 +26,16 @@ const THREAD_TYPES = new Set([10, 11, 12]);
 const SYNC_EVERY = 30 * 60e3;        // refresh channel list and active threads
 const LIVE_EVERY = 3 * 60e3;         // check open channels for new messages
 const LIVE_ARCHIVED = 6 * 3600e3;    // check archived threads for new messages
-const FAST = 6000, IDLE = 150e3;     // working: a run every 6 s; idle: every 2.5 min (live checks are every 3 min anyway)
+// On the own server there are no per-run limits, so these can be raised with environment settings.
+const ENV = (globalThis.process && globalThis.process.env) || {};
+const FAST = +ENV.DISCORD_FAST_MS || 6000, IDLE = 150e3;     // working: a run every 6 s; idle: every 2.5 min (live checks are every 3 min anyway)
 // Daily budget for this server's archive. Cloudflare's free plan allows 5M rows read, 100k rows written, and 100k requests a day
 // for the whole account, so each server keeps well under half and leaves room for HQ, Outfits, and the photo storage.
 const BUDGET = { soft: { r: 1.5e6, w: 30000, q: 25000 }, hard: { r: 2.0e6, w: 40000, q: 32000 } };
-const BATCH = 24;                     // Discord calls per run (Cloudflare free allows 50 outbound requests per run)
+const BATCH = +ENV.DISCORD_BATCH || 24;                     // Discord calls per run (Cloudflare free allows 50 outbound requests per run)
 const MEDIA_MAX_FILE = 250 * 1024 * 1024;    // originals are streamed in pieces, so big videos fit; larger ones are listed but not saved
 const SHARD_CAP = 900 * 1024 * 1024;          // each storage object holds up to 1 GB on the free plan; keep a margin
 const MEDIA_CAP = 2 * SHARD_CAP;               // per server: two storage objects, so both servers stay inside the 5 GB free total
-// On the own server there are no per-run limits, so these can be raised with environment settings.
-const ENV = (globalThis.process && globalThis.process.env) || {};
 const MEDIA_PER_RUN = +ENV.DISCORD_MEDIA_PER_RUN || 3, MEDIA_BYTES_PER_RUN = (+ENV.DISCORD_MEDIA_MB_PER_RUN || 120) * 1024 * 1024;
 const SCAN_VERSION = 2;
 const CHUNK = 1900000;                       // SQLite values must stay under 2 MB
