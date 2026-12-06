@@ -17,6 +17,10 @@ if [ -f "$APP/server/package.json" ]; then
   cd "$APP/server" && npm ci --omit=dev --no-audit --no-fund >/dev/null 2>&1 || npm install --omit=dev --no-audit --no-fund >/dev/null
 fi
 
+# Web ports open above Oracle's default "reject everything else" rule (self-heals on every deploy)
+for P in 80 443; do iptables -C INPUT -p tcp --dport $P -j ACCEPT 2>/dev/null || iptables -I INPUT 1 -p tcp --dport $P -j ACCEPT; done
+netfilter-persistent save >/dev/null 2>&1 || true
+
 # Public address: <ip-with-dashes>.sslip.io gives a free hostname, so Caddy can get a real HTTPS certificate
 IP=$(curl -s -m 10 https://api.ipify.org || curl -s -m 10 https://ifconfig.me)
 HOST="${IP//./-}.sslip.io"
