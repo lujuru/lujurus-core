@@ -8,8 +8,8 @@ User=lujurus
 Group=lujurus
 WorkingDirectory=/srv/lujurus/app/server
 EnvironmentFile=-/etc/lujurus/secrets.env
-Environment=NODE_ENV=production DATA_DIR=/srv/lujurus/data PORT=8080
-ExecStart=/usr/bin/node /srv/lujurus/app/server/index.js
+Environment=NODE_ENV=production DATA_DIR=/srv/lujurus/data PORT=8080 DISCORD_SHARD_MB=9000 DISCORD_BUDGET_SCALE=1000
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning --max-old-space-size=384 /srv/lujurus/app/server/main.mjs
 Restart=always
 RestartSec=3
 NoNewPrivileges=true

@@ -5,6 +5,11 @@ APP=/srv/lujurus/app
 DATA=/srv/lujurus/data
 id lujurus >/dev/null 2>&1 || useradd --system --home /srv/lujurus --shell /usr/sbin/nologin lujurus
 mkdir -p "$DATA"
+
+# Small servers (1 GB memory) get a 2 GB swap file as a safety cushion
+if [ ! -f /swapfile ] && [ "$(free -m | awk '/Mem:/{print $2}')" -lt 4000 ]; then
+  fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
 chown -R lujurus:lujurus "$DATA"
 
 # Dependencies for the app, if it declares any
