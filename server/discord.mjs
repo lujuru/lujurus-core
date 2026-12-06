@@ -34,7 +34,9 @@ const BATCH = 24;                     // Discord calls per run (Cloudflare free 
 const MEDIA_MAX_FILE = 250 * 1024 * 1024;    // originals are streamed in pieces, so big videos fit; larger ones are listed but not saved
 const SHARD_CAP = 900 * 1024 * 1024;          // each storage object holds up to 1 GB on the free plan; keep a margin
 const MEDIA_CAP = 2 * SHARD_CAP;               // per server: two storage objects, so both servers stay inside the 5 GB free total
-const MEDIA_PER_RUN = 3, MEDIA_BYTES_PER_RUN = 120 * 1024 * 1024;
+// On the own server there are no per-run limits, so these can be raised with environment settings.
+const ENV = (globalThis.process && globalThis.process.env) || {};
+const MEDIA_PER_RUN = +ENV.DISCORD_MEDIA_PER_RUN || 3, MEDIA_BYTES_PER_RUN = (+ENV.DISCORD_MEDIA_MB_PER_RUN || 120) * 1024 * 1024;
 const SCAN_VERSION = 2;
 const CHUNK = 1900000;                       // SQLite values must stay under 2 MB
 
