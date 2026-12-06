@@ -1,0 +1,22 @@
+[Unit]
+Description=Lujurus Core
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=lujurus
+Group=lujurus
+WorkingDirectory=/srv/lujurus/app/server
+EnvironmentFile=-/etc/lujurus/secrets.env
+Environment=NODE_ENV=production DATA_DIR=/srv/lujurus/data PORT=8080
+ExecStart=/usr/bin/node /srv/lujurus/app/server/index.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/lujurus/data
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
