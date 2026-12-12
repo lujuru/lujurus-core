@@ -1,4 +1,4 @@
-// Lujurus Core: runs the Discord archive 24/7 and answers HQ's heavy requests.
+// Lujurus Core: runs the Discord archive 24/7, reads live wallet holdings, and answers HQ's heavy requests.
 // HQ on Cloudflare checks the password and GitHub sign-in, then forwards /api/d/* here with the shared CORE_KEY.
 // Nothing private is shown without that key. Plain Node, no outside packages.
 import http from 'node:http';
@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { Namespace } from './do-shim.mjs';
 import { DiscordArchive, discordApi, discordScheduled } from './discord.mjs';
+import { startHoldings, holdings } from './holdings.mjs';
 
 const PORT = +process.env.PORT || 8080;
 const DATA = process.env.DATA_DIR || '/srv/lujurus/data';
@@ -20,6 +21,7 @@ env.DISCORD = new Namespace(DiscordArchive, env, path.join(DATA, 'objects'));
 try { fs.rmSync(path.join(DATA, 'wardrobe'), { recursive: true, force: true }); } catch (e) { console.error('wardrobe cleanup failed:', e); }
 const objects = env.DISCORD.boot();
 console.log('objects restored:', objects);
+startHoldings(DATA);
 const cron = () => discordScheduled(env).catch(e => console.error('safety check failed:', e));
 setTimeout(cron, 15e3);
 setInterval(cron, 30 * 60e3);
@@ -62,6 +64,12 @@ http.createServer(async (req, res) => {
     const url = new URL(req.url, 'https://core.local');
     if (url.pathname === '/api/status') { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); return res.end(JSON.stringify(status())); }
     if (url.pathname === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end(page(status())); }
+    if (url.pathname === '/api/holdings') {
+      if (!keyOk(req.headers['x-core-key'])) { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end('{"error":"Forbidden"}'); }
+      const h = await holdings();
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify(h));
+    }
     if (url.pathname.startsWith('/api/d/')) {
       if (!keyOk(req.headers['x-core-key'])) { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end('{"error":"Forbidden"}'); }
       const headers = new Headers();
