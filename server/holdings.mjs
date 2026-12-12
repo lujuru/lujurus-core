@@ -2,10 +2,11 @@
 // Nothing is hardcoded per coin: every token the wallets hold is found and priced on each read,
 // so a switched position shows up on its own.
 //   Solana: Jupiter's free holdings API lists every token account.
-//   Base:   Blockscout lists every token balance.
+//   Base and Robinhood Chain: Blockscout lists every token balance.
 //   BNB:    free nodes cannot list token history, so this server watches every new block range for
 //           tokens arriving at the wallet and remembers them (plus the tokens he is known to hold).
-// Prices: DEX Screener, deepest pool per token. Tokens without a real market (spam airdrops) are left out.
+// Prices: DEX Screener, deepest pool per token. The wallets get flooded with airdropped junk, so a token only
+// counts when it has a real market and a real position (thresholds below), or when it is a known position.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -17,10 +18,12 @@ const KNOWN_BSC = [
 ];
 const BSC_READ = ['https://bsc-rpc.publicnode.com', 'https://bsc-dataseed.bnbchain.org'];
 const BSC_WATCH = ['https://rpc-bsc.48.club', 'https://bsc-rpc.publicnode.com'];
-const BASE_RPC = 'https://base-rpc.publicnode.com';
+const BLOCKSCOUT = { base: ['https://base.blockscout.com', 'https://base-rpc.publicnode.com'], robinhood: ['https://robinhoodchain.blockscout.com', 'https://rpc.mainnet.chain.robinhood.com'] };
+// Positions John holds on purpose (from fomo). These always count, whatever the thresholds say.
+const KNOWN = new Set(['bsc:0x6ff45323817d1d53bbb8a8dfba9245ae74057777', 'solana:Ai66LHZG9MCzg1WKdawwqduVAXpNDUuV8M3uyq5ppump', 'robinhood:0x98096d17e191b3da1d5f99a6d7b3584351b11e18']);
 const SOL_RPC = 'https://solana-rpc.publicnode.com';
-const MIN_LIQ = 3000;   // USD in the deepest pool, below this a token is treated as having no real market
-const MIN_VALUE = 0.5;  // USD, smaller positions are dust
+const MIN_LIQ = 50000; // USD in the deepest pool; airdropped junk rarely has this much
+const MIN_VALUE = 25;   // USD; airdrops and leftovers below this are left out
 
 const timeout = (ms) => AbortSignal.timeout(ms);
 const getJSON = async (u, ms = 12000) => { const r = await fetch(u, { signal: timeout(ms), headers: { accept: 'application/json' } }); if (!r.ok) throw new Error(u.split('/')[2] + ' ' + r.status); return r.json(); };
@@ -81,12 +84,13 @@ async function bsc() {
   const bnb = units(await rpc(BSC_READ, 'eth_getBalance', [WALLETS.evm, 'latest']), 18);
   return { tokens, native: { chain: 'bsc', symbol: 'BNB', amount: bnb } };
 }
-async function base() {
-  const list = await getJSON(`https://base.blockscout.com/api/v2/addresses/${WALLETS.evm}/token-balances`);
+async function blockscout(chain) {
+  const [explorer, node] = BLOCKSCOUT[chain];
+  const list = await getJSON(`${explorer}/api/v2/addresses/${WALLETS.evm}/token-balances`);
   const tokens = list.filter(x => x.token && x.token.type === 'ERC-20' && BigInt(x.value || 0) > 0n)
-    .map(x => ({ chain: 'base', address: String(x.token.address_hash || x.token.address).toLowerCase(), amount: units('0x' + BigInt(x.value).toString(16), +x.token.decimals || 18) }));
-  const eth = units(await rpc(BASE_RPC, 'eth_getBalance', [WALLETS.evm, 'latest']), 18);
-  return { tokens, native: { chain: 'base', symbol: 'ETH', amount: eth } };
+    .map(x => ({ chain, address: String(x.token.address_hash || x.token.address).toLowerCase(), amount: units('0x' + BigInt(x.value).toString(16), +x.token.decimals || 18) }));
+  const eth = units(await rpc(node, 'eth_getBalance', [WALLETS.evm, 'latest']), 18);
+  return { tokens, native: { chain, symbol: 'ETH', amount: eth } };
 }
 
 /* ---------- prices ---------- */
@@ -104,11 +108,11 @@ async function price(chain, addrs) {
 }
 
 const NATIVE_IDS = { SOL: 'solana', BNB: 'binancecoin', ETH: 'ethereum' };
-const CHAIN_TAG = { solana: 'SOL', bsc: 'BNB', base: 'BASE' };
+const CHAIN_TAG = { solana: 'SOL', bsc: 'BNB', base: 'BASE', robinhood: 'HOOD' };
 let cache = null, inflight = null;
 async function compute() {
-  const [s, b, ba, mkt] = await Promise.allSettled([solana(), bsc(), base(), getJSON('https://api.coingecko.com/api/v3/simple/price?ids=solana,binancecoin,ethereum&vs_currencies=usd&include_24hr_change=true')]);
-  const chains = [['solana', s], ['bsc', b], ['base', ba]];
+  const [s, b, ba, rh, mkt] = await Promise.allSettled([solana(), bsc(), blockscout('base'), blockscout('robinhood'), getJSON('https://api.coingecko.com/api/v3/simple/price?ids=solana,binancecoin,ethereum&vs_currencies=usd&include_24hr_change=true')]);
+  const chains = [['solana', s], ['bsc', b], ['base', ba], ['robinhood', rh]];
   const failed = chains.filter(([, r]) => r.status === 'rejected').map(([c, r]) => ({ chain: c, error: String(r.reason && r.reason.message || r.reason).slice(0, 120) }));
   const hold = [], gas = [];
   for (const [chain, r] of chains) {
@@ -118,10 +122,10 @@ async function compute() {
     try { px = await price(chain, toks.map(t => t.address)); } catch (e) { failed.push({ chain, error: 'prices: ' + e.message }); }
     for (const t of toks) {
       const p = px[t.address];
-      if (!p || !(p.liq >= MIN_LIQ) || !isFinite(p.px)) continue;
-      const value = t.amount * p.px;
-      if (value < MIN_VALUE) continue;
-      hold.push({ name: p.symbol, full: p.name, chain, tag: CHAIN_TAG[chain], address: t.address, amount: t.amount, price: p.px, value, chg: p.chg, mc: p.mc, liq: p.liq, pair: p.pair });
+      if (!p || !isFinite(p.px)) continue;
+      const value = t.amount * p.px, known = KNOWN.has(chain + ':' + t.address);
+      if (!known && (!(p.liq >= MIN_LIQ) || value < MIN_VALUE)) continue;
+      hold.push({ id: chain + ':' + t.address, name: p.symbol, full: p.name, chain, tag: CHAIN_TAG[chain], address: t.address, amount: t.amount, price: p.px, value, chg: p.chg, mc: p.mc, liq: p.liq, pair: p.pair });
     }
     const n = r.value.native, m = mkt.status === 'fulfilled' ? mkt.value[NATIVE_IDS[n.symbol]] : null;
     if (m && n.amount > 0) gas.push({ name: n.symbol, chain, tag: 'gas', amount: n.amount, price: m.usd, value: n.amount * m.usd, chg: m.usd_24h_change });
