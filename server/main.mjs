@@ -9,7 +9,6 @@ import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { Namespace } from './do-shim.mjs';
 import { DiscordArchive, discordApi, discordScheduled } from './discord.mjs';
-import { Wardrobe } from './wardrobe.mjs';
 
 const PORT = +process.env.PORT || 8080;
 const DATA = process.env.DATA_DIR || '/srv/lujurus/data';
@@ -17,8 +16,8 @@ const started = Date.now();
 
 const env = { ...process.env, CORE_TRUSTED: true };
 env.DISCORD = new Namespace(DiscordArchive, env, path.join(DATA, 'objects'));
-env.WARDROBE = new Namespace(Wardrobe, env, path.join(DATA, 'wardrobe'));
-env.WARDROBE.boot();
+// The fitting room was removed from HQ (Dec 12). Its stored wardrobe, photos, and looks are deleted for good.
+try { fs.rmSync(path.join(DATA, 'wardrobe'), { recursive: true, force: true }); } catch (e) { console.error('wardrobe cleanup failed:', e); }
 const objects = env.DISCORD.boot();
 console.log('objects restored:', objects);
 const cron = () => discordScheduled(env).catch(e => console.error('safety check failed:', e));
@@ -63,15 +62,13 @@ http.createServer(async (req, res) => {
     const url = new URL(req.url, 'https://core.local');
     if (url.pathname === '/api/status') { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); return res.end(JSON.stringify(status())); }
     if (url.pathname === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end(page(status())); }
-    const isD = url.pathname.startsWith('/api/d/'), isW = url.pathname.startsWith('/api/wdo/');
-    if (isD || isW) {
+    if (url.pathname.startsWith('/api/d/')) {
       if (!keyOk(req.headers['x-core-key'])) { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end('{"error":"Forbidden"}'); }
       const headers = new Headers();
       for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string' && !k.startsWith(':') && k !== 'x-core-key') headers.set(k, v);
       const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
       const wreq = new Request(url, { method: req.method, headers, body: hasBody ? Readable.toWeb(req) : undefined, duplex: hasBody ? 'half' : undefined });
-      const r = isD ? await discordApi(wreq, env, url)
-        : await env.WARDROBE.get('john').fetch(new Request('https://w/' + url.pathname.slice('/api/wdo/'.length) + url.search, { method: wreq.method, headers: wreq.headers, body: wreq.body, duplex: wreq.body ? 'half' : undefined }));
+      const r = await discordApi(wreq, env, url);
       const out = {}; r.headers.forEach((v, k) => { out[k] = v; });
       res.writeHead(r.status, out);
       if (!r.body) return res.end();

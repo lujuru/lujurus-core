@@ -14,8 +14,3 @@ OUT="$(dirname "$0")/../server/discord.mjs"
 } > "$OUT"
 grep -q "from './do-shim.mjs'" "$OUT" && grep -q "env.CORE_TRUSTED" "$OUT" && ! grep -q "cloudflare:workers\|\.json';" "$OUT" || { echo "sync failed: patterns changed"; exit 1; }
 echo "wrote $OUT"
-W="$(dirname "$0")/../server/wardrobe.mjs"
-{ echo "// Generated from claude-hq/src/wardrobe.js by tools/sync-discord.sh. Edit the original, then re-run the script."
-  sed -e "s#^import { DurableObject } from 'cloudflare:workers';#import { DurableObject } from './do-shim.mjs';#" "${1}/src/wardrobe.js"; } > "$W"
-grep -q "from './do-shim.mjs'" "$W" || { echo "wardrobe sync failed"; exit 1; }
-echo "wrote $W"
