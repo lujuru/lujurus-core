@@ -66,7 +66,7 @@ http.createServer(async (req, res) => {
     if (url.pathname === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end(page(status())); }
     if (url.pathname === '/api/holdings') {
       if (!keyOk(req.headers['x-core-key'])) { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end('{"error":"Forbidden"}'); }
-      const h = await holdings();
+      const h = await holdings(req.headers['x-tracked-robinhood']);
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       return res.end(JSON.stringify(h));
     }

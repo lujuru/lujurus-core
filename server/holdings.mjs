@@ -84,21 +84,31 @@ async function bsc() {
   const bnb = units(await rpc(BSC_READ, 'eth_getBalance', [WALLETS.evm, 'latest']), 18);
   return { tokens, native: { chain: 'bsc', symbol: 'BNB', amount: bnb } };
 }
-async function blockscout(chain) {
+async function blockscout(chain, tracked = []) {
   const [explorer, node] = BLOCKSCOUT[chain];
   const eth = units(await rpc(node, 'eth_getBalance', [WALLETS.evm, 'latest']), 18);
-  let list;
-  try { list = await getJSON(`${explorer}/api/v2/addresses/${WALLETS.evm}/token-balances`); }
-  catch (e) {
-    // Explorer refused or down: still read every known position straight from the chain, so values stay exact.
-    const known = [...KNOWN].filter(k => k.startsWith(chain + ':')).map(k => k.split(':')[1]);
-    const call = (to, data) => rpc(node, 'eth_call', [{ to, data }, 'latest']);
-    const tokens = (await Promise.all(known.map(async a => { const [bal, dec] = await Promise.all([call(a, '0x70a08231' + pad(WALLETS.evm)), call(a, '0x313ce567')]); return { chain, address: a, amount: units(bal, parseInt(dec, 16)) }; }))).filter(t => t.amount > 0);
-    return { tokens, native: { chain, symbol: 'ETH', amount: eth }, note: 'explorer unavailable, known positions only (' + e.message + ')' };
-  }
-  const tokens = list.filter(x => x.token && x.token.type === 'ERC-20' && BigInt(x.value || 0) > 0n)
-    .map(x => ({ chain, address: String(x.token.address_hash || x.token.address).toLowerCase(), amount: units('0x' + BigInt(x.value).toString(16), +x.token.decimals || 18) }));
-  return { tokens, native: { chain, symbol: 'ETH', amount: eth } };
+  const balances = new Map();
+  let note;
+  try {
+    const list = await getJSON(`${explorer}/api/v2/addresses/${WALLETS.evm}/token-balances`);
+    for (const {token, value} of list) {
+      if (token?.type !== 'ERC-20' || BigInt(value || 0) <= 0n) continue;
+      const address = String(token.address_hash || token.address).toLowerCase();
+      balances.set(address, units(value, Number(token.decimals ?? 18)));
+    }
+  } catch { note = 'explorer unavailable, known positions only'; }
+  const known = new Set([...tracked, ...[...KNOWN].filter(k => k.startsWith(chain + ':')).map(k => k.split(':')[1])]);
+  const call = (to, data) => rpc(node, 'eth_call', [{ to, data }, 'latest']);
+  const errors = [];
+  await Promise.all([...known].map(async address => {
+    try {
+      const [bal, dec] = await Promise.all([call(address, '0x70a08231' + pad(WALLETS.evm)), call(address, '0x313ce567')]);
+      if (![bal, dec].every(v => /^0x[0-9a-f]{1,64}$/i.test(v)) || Number(dec) > 255) throw Error('invalid result');
+      balances.set(address, units(bal, Number(dec)));
+    } catch { errors.push({chain, error:'balance verification unavailable'}); }
+  }));
+  const tokens = [...balances].filter(([, amount]) => amount > 0).map(([address, amount]) => ({chain, address, amount}));
+  return {tokens, native: {chain, symbol:'ETH', amount:eth}, note, errors};
 }
 
 /* ---------- prices ---------- */
@@ -118,21 +128,22 @@ async function price(chain, addrs) {
 const NATIVE_IDS = { SOL: 'solana', BNB: 'binancecoin', ETH: 'ethereum' };
 const CHAIN_TAG = { solana: 'SOL', bsc: 'BNB', base: 'BASE', robinhood: 'HOOD' };
 let cache = null, inflight = null;
-async function compute() {
-  const [s, b, ba, rh, mkt] = await Promise.allSettled([solana(), bsc(), blockscout('base'), blockscout('robinhood'), getJSON('https://api.coingecko.com/api/v3/simple/price?ids=solana,binancecoin,ethereum&vs_currencies=usd&include_24hr_change=true')]);
+async function compute(tracked) {
+  const [s, b, ba, rh, mkt] = await Promise.allSettled([solana(), bsc(), blockscout('base'), blockscout('robinhood', tracked), getJSON('https://api.coingecko.com/api/v3/simple/price?ids=solana,binancecoin,ethereum&vs_currencies=usd&include_24hr_change=true')]);
   const chains = [['solana', s], ['bsc', b], ['base', ba], ['robinhood', rh]];
   const failed = chains.filter(([, r]) => r.status === 'rejected').map(([c, r]) => ({ chain: c, error: String(r.reason && r.reason.message || r.reason).slice(0, 120) }));
   const hold = [], gas = [], notes = [];
   for (const [chain, r] of chains) {
     if (r.status !== 'fulfilled') continue;
     if (r.value.note) notes.push({ chain, note: r.value.note });
+    failed.push(...(r.value.errors || []));
     const toks = r.value.tokens;
     let px = {};
     try { px = await price(chain, toks.map(t => t.address)); } catch (e) { failed.push({ chain, error: 'prices: ' + e.message }); }
     for (const t of toks) {
       const p = px[t.address];
       if (!p || !isFinite(p.px)) continue;
-      const value = t.amount * p.px, known = KNOWN.has(chain + ':' + t.address);
+      const value = t.amount * p.px, known = KNOWN.has(chain + ':' + t.address) || (chain === 'robinhood' && tracked.includes(t.address));
       if (!known && (!(p.liq >= MIN_LIQ) || value < MIN_VALUE)) continue;
       hold.push({ id: chain + ':' + t.address, name: p.symbol, full: p.name, chain, tag: CHAIN_TAG[chain], address: t.address, amount: t.amount, price: p.px, value, chg: p.chg, mc: p.mc, liq: p.liq, pair: p.pair });
     }
@@ -144,8 +155,18 @@ async function compute() {
   return { at: new Date().toISOString(), wallets: WALLETS, total: all.reduce((n, h) => n + h.value, 0), hold, gas, failed, notes, complete: failed.length === 0 && mkt.status === 'fulfilled' };
 }
 // Reads are shared for 30 seconds so several open HQ tabs don't multiply the requests.
-export async function holdings() {
+let registryKey;
+export async function holdings(header = '') {
+  const tracked = [...new Set(header.toLowerCase().split(',').filter(a => /^0x[a-f0-9]{40}$/.test(a)))].sort().slice(0, 30);
+  const key = tracked.join(',');
+  if (registryKey !== key) {
+    registryKey = key;
+    cache = inflight = null;
+  }
   if (cache && Date.now() - Date.parse(cache.at) < 30e3) return cache;
-  if (!inflight) inflight = compute().then(r => { cache = r; return r; }).finally(() => { inflight = null; });
+  if (!inflight) inflight = compute(tracked).then(r => {
+    if (registryKey === key) cache = r;
+    return r;
+  }).finally(() => { if (registryKey === key) inflight = null; });
   return inflight;
 }
