@@ -18,11 +18,13 @@ John's own bot names are used: Bridge, Scanner, Analyst, Risk, Executor, Manager
   equity, events, review, settings; POST settings, control start/stop/close/reset/forget). Starts all bots.
 - server/main.mjs: startDesk wired; /api/trader routes behind X-Core-Key.
 
+## Also done
+- Local end-to-end test passed (Scanner → Analyst → decisions; seeded demo trades for UI screenshots).
+- HQ: /api/trader proxy in claude-hq/src/worker.js (Origin check on POST); public/trader.js Trader tab
+  (Overview, Positions with live charts, Trades, Scanner with decision replay, Brain, Settings, Log),
+  styled for the light studio theme; nav, RENDER, afterRender and script tag added in index.html;
+  the Bots tab feed renders trade/signal/lesson/scanner/risk items.
+
 ## Next
-1. Local test run (DATA_DIR in scratchpad, CORE_KEY=testkey…, PORT=18080) and fix bugs.
-2. HQ: proxy /api/trader/* in claude-hq/src/worker.js (same as bots(); POST needs an Origin check).
-3. HQ: public/trader.js, a Trader tab with sub-tabs Overview, Positions, Trades, Scanner (pool plus decision
-   replay), Brain, Settings, Log. Same look as bots.js and the HQ tokens. Reuse live-chart.js for positions.
-   Add a nav entry, RENDER, afterRender and a script tag in index.html. Bots tab feed: render trade/signal/lesson items.
-4. Push main for both repos; verify the deploy.
-5. Later: optional Discord alerts; HQ market radar from Scanner data (John wants HQ to evolve with it).
+1. After deploy: check /trader live; watch the first real decisions; tune thresholds from the Brain tab.
+2. Later: optional Discord alerts; HQ market radar from Scanner data (John wants HQ to evolve with it).
