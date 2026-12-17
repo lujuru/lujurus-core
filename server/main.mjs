@@ -51,11 +51,11 @@ external('discord', {
 }, async () => {
   const servers = (await dapi('/status')).servers || [];
   const on = servers.filter(s => s.running);
-  const last = Math.max(0, ...servers.map(s => s.lastRun || 0));
+  const last = Math.max(0, ...servers.map(s => Math.max(+new Date(s.lastRun || 0) || 0, +s.lastSync || 0)));
   const errs = servers.filter(s => s.lastError);
   const requests = servers.reduce((n, s) => n + ((s.today && s.today.requests) || 0), 0);
   return {
-    paused: !on.length, lastBeat: last || null,
+    paused: !on.length, lastBeat: on.length ? Math.max(last, Date.now() - 60e3) : last || null,
     task: on.length ? on.map(s => `${(s.guild && s.guild.name) || s.name || s.id}: ${s.phase}`).join(' · ') : 'Paused',
     runs: requests, errors: errs.length,
     lastError: errs.length ? { at: last, message: errs.map(s => ((s.guild && s.guild.name) || s.id) + ': ' + s.lastError).join('; ').slice(0, 200) } : null,

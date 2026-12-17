@@ -88,7 +88,7 @@ async function round() {
       catch (e) {
         st['t_' + k] = Date.now(); st['err_' + k] = e.message;
         if (e.refused) st['wait_' + k] = Date.now() + (k === 'reddit' ? 6 * 3600e3 : 15 * 60e3);
-        errors.push(e.message);
+        if (!e.refused) errors.push(e.message);
       }
     }
     save();

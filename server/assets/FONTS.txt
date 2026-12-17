@@ -1,0 +1,3 @@
+fonts.bin / fonts.json: pre-rendered glyphs (2x) of Schibsted Grotesk (400, 600) and IBM Plex Mono (500),
+the fonts HQ uses, for the trading desk's alert images. Both fonts are under the SIL Open Font License 1.1.
+Built with tools/ from the Google Fonts TTF files; regenerate if new characters are needed.

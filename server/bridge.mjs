@@ -10,8 +10,9 @@ import { startExecutor, reasonText } from './executor.mjs';
 import { startManager, closeByYou } from './manager.mjs';
 import { startBrain, relearn } from './brain.mjs';
 import { startBackup, backups, reviewText } from './backup.mjs';
+import { startAlerts, alertStatus, saveAlerts, testAlert, alertPreview } from './alerts.mjs';
 
-const DESK_BOTS = ['bridge', 'scanner', 'analyst', 'risk', 'executor', 'manager', 'brain', 'backup'];
+const DESK_BOTS = ['bridge', 'scanner', 'analyst', 'risk', 'executor', 'manager', 'brain', 'backup', 'alerts'];
 let me = null, lastAsk = 0;
 
 export function startDesk(dataDir, { searchDiscord } = {}) {
@@ -20,6 +21,7 @@ export function startDesk(dataDir, { searchDiscord } = {}) {
   me.beat('Waiting for HQ');
   setInterval(() => me.beat(lastAsk && Date.now() - lastAsk < 10 * 60e3 ? `HQ connected · last asked ${Math.round((Date.now() - lastAsk) / 1000)} s ago` : 'Ready; HQ has not asked in a while'), 60e3).unref();
   startScanner(); startAnalyst({ searchDiscord }); startRisk(); startExecutor(); startManager(); startBrain(); startBackup(dataDir);
+  try { startAlerts(); } catch (e) { console.error('alerts did not start', e); }
 }
 
 const startOfDay = () => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return d.getTime(); };
@@ -49,6 +51,14 @@ async function overview() {
     events: events(50).map(e => ({ ...e })),
     brain: { ready: !!b.ready, samples: b.samples || 0, need: b.need || 40, winRate: b.winRate ?? null, benched: b.benched || [], lessons: (b.lessons || []).slice(0, 3) },
     sources: health,
+    // What each bot handed to the next one today: drawn as the pipeline in HQ.
+    flow: {
+      pool, analysed: counts.reduce((a, c) => a + c.n, 0), buySignals: (counts.find(c => c.verdict === 'BUY') || {}).n || 0,
+      orders: db.prepare('SELECT COUNT(*) n FROM orders WHERE at >= ?').get(since).n,
+      fills: db.prepare('SELECT COUNT(*) n FROM fills WHERE at >= ?').get(since).n,
+      open: open.length, closedToday: db.prepare("SELECT COUNT(*) n FROM positions WHERE status = 'closed' AND closed_at >= ?").get(since).n,
+      learned: b.samples || 0, alertsSent: kv.get('alert-sent', null),
+    },
   };
 }
 
@@ -131,11 +141,14 @@ export async function traderApi(method, pathname, query, body) {
     }
     if (p === '/events') return [200, { events: events(Math.min(300, +query.get('limit') || 100), +query.get('since') || 0) }];
     if (p === '/review') return [200, { text: reviewText(), backups: backups() }];
+    if (p === '/alerts') return [200, alertStatus()];
     if (p === '/settings') return [200, { settings: settings(), defaults: DEFAULTS, chains: CHAINS, lanes: LANES, version: version() }];
     return [404, { error: 'Unknown request' }];
   }
   if (method === 'POST') {
     if (p === '/settings') { const r = saveSettings(body || {}); return [r.error ? 400 : 200, r]; }
+    if (p === '/alerts') return [200, { settings: saveAlerts(body || {}) }];
+    if (p === '/alerts/test') { if (!process.env.DISCORD_TOKEN) return [400, { error: 'DISCORD_TOKEN is not set on the server.' }]; return [200, testAlert()]; }
     if (p === '/control') {
       const a = body && body.action;
       if (a === 'start' || a === 'stop') { kv.set('running', a === 'start'); log('bridge', a, a === 'start' ? 'Desk started by you.' : 'Desk stopped by you. Open positions are still protected by their exits.'); return [200, { ok: true, running: a === 'start' }]; }

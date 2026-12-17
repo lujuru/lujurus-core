@@ -150,7 +150,7 @@ export async function get(url, source, me, { as = 'json', ms = 12000, headers = 
   if (me) me.use(source);
   try {
     const r = await fetch(url, { headers: { 'User-Agent': UA, Accept: as === 'json' ? 'application/json' : '*/*', ...headers }, signal: AbortSignal.timeout(ms) });
-    if (r.status === 429 || r.status === 403) { cool[source] = Date.now() + 120e3; throw new Error(`${source} asked us to slow down (${r.status})`); }
+    if (r.status === 429 || r.status === 403) { cool[source] = Date.now() + (r.status === 403 ? 30 * 60e3 : 120e3); const e = new Error(`${source} refused (${r.status}); resting ${r.status === 403 ? '30 min' : '2 min'}`); e.refused = true; mark(source, false, e.message); throw e; }
     if (!r.ok) throw new Error(`${source} answered ${r.status}`);
     const out = as === 'json' ? await r.json() : await r.text();
     mark(source, true);

@@ -36,7 +36,7 @@ async function discover(s) {
       ['token-profiles/latest/v1', 'new profile', {}], ['community-takeovers/latest/v1', 'takeover', { takeover: true }]];
     for (const [p, src, extra] of feeds) {
       try { const list = await get('https://api.dexscreener.com/' + p, 'dexMeta', me); for (const x of Array.isArray(list) ? list : []) add(x.chainId, x.tokenAddress, src, extra); }
-      catch (e) { me.fail(e, 'A DEX Screener list did not answer'); }
+      catch (e) { if (!e.refused && !e.budget) me.fail(e, 'A DEX Screener list did not answer'); }
     }
   }
   if (now - lastTrend > TREND_EVERY) {
@@ -48,7 +48,7 @@ async function discover(s) {
           const id = p.relationships && p.relationships.base_token && p.relationships.base_token.data && p.relationships.base_token.data.id;
           if (id) add(chain, id.slice(id.indexOf('_') + 1), 'trending', { trending: true });
         }
-      } catch (e) { if (!e.budget) me.fail(e, 'GeckoTerminal trending did not answer'); }
+      } catch (e) { if (!e.budget && !e.refused) me.fail(e, 'GeckoTerminal trending did not answer'); }
     }
   }
   if (now - lastNew > NEW_EVERY) {
@@ -60,7 +60,7 @@ async function discover(s) {
           const a = p.attributes || {}, id = p.relationships && p.relationships.base_token && p.relationships.base_token.data && p.relationships.base_token.data.id;
           if (id && +a.reserve_in_usd >= s.minLiquidity / 2) add(chain, id.slice(id.indexOf('_') + 1), 'new pool', { fresh: true });
         }
-      } catch (e) { if (!e.budget) me.fail(e, 'GeckoTerminal new pools did not answer'); }
+      } catch (e) { if (!e.budget && !e.refused) me.fail(e, 'GeckoTerminal new pools did not answer'); }
     }
   }
   if (s.chains.includes('solana') && now - lastPump > PUMP_EVERY) {
@@ -72,7 +72,7 @@ async function discover(s) {
         const j = await get(u, 'pump', me, { headers: { Origin: 'https://pump.fun', Referer: 'https://pump.fun/' } });
         const list = Array.isArray(j) ? j : Array.isArray(j && j.coins) ? j.coins : j && j.mint ? [j] : [];
         for (const c of list) if (c.mint && (+c.usd_market_cap || 0) >= Math.min(s.minMcap, 25000)) add('solana', c.mint, src, { pump: true });
-      } catch (e) { if (!e.budget) me.fail(e, 'Pump.fun did not answer'); }
+      } catch (e) { if (!e.budget && !e.refused) me.fail(e, 'Pump.fun did not answer'); }
     }
   }
   return found;
