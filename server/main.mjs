@@ -12,6 +12,7 @@ import { DiscordArchive, discordApi, discordScheduled } from './discord.mjs';
 import { startHoldings, holdings } from './holdings.mjs';
 import { startHub, external, cards, control, read } from './bots.mjs';
 import { startResearch, findings } from './research.mjs';
+import { startDesk, traderApi } from './bridge.mjs';
 
 const PORT = +process.env.PORT || 8080;
 const DATA = process.env.DATA_DIR || '/srv/lujurus/data';
@@ -83,6 +84,11 @@ if (!fs.existsSync(forgetMark)) setTimeout(async () => {
   } catch (e) { console.error('channel removal failed:', e); }
 }, 5e3);
 startResearch(DATA, { searchDiscord, readHoldings: () => holdings('') });
+// Paper-trading desk: eight bots (Bridge, Scanner, Analyst, Risk, Executor, Manager, Brain, Backup). Paper money only.
+try { startDesk(DATA, { searchDiscord }); } catch (e) { console.error('trading desk failed to start:', e); }
+// One bot's mistake must never take the others down.
+process.on('unhandledRejection', e => console.error('unhandled:', e));
+process.on('uncaughtException', e => console.error('uncaught:', e));
 const cron = () => discordScheduled(env).catch(e => console.error('safety check failed:', e));
 setTimeout(cron, 15e3);
 setInterval(cron, 30 * 60e3);
@@ -139,6 +145,18 @@ http.createServer(async (req, res) => {
       const m = url.pathname.match(/^\/api\/bots\/([a-z-]+)\/(pause|resume)$/);
       if (m && req.method === 'POST') { const r = await control(m[1], m[2]); return send(r, r.error ? 400 : 200); }
       return send({ error: 'Unknown request' }, 404);
+    }
+    if (url.pathname === '/api/trader' || url.pathname.startsWith('/api/trader/')) {
+      if (!keyOk(req.headers['x-core-key'])) { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end('{"error":"Forbidden"}'); }
+      let body = null;
+      if (req.method === 'POST') {
+        let raw = '';
+        for await (const c of req) { raw += c; if (raw.length > 65536) { res.writeHead(413); return res.end('{"error":"Too large"}'); } }
+        try { body = raw ? JSON.parse(raw) : {}; } catch { res.writeHead(400, { 'Content-Type': 'application/json' }); return res.end('{"error":"Bad JSON"}'); }
+      }
+      const [code, out] = await traderApi(req.method, url.pathname, url.searchParams, body);
+      res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify(out));
     }
     if (url.pathname.startsWith('/api/d/')) {
       if (!keyOk(req.headers['x-core-key'])) { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end('{"error":"Forbidden"}'); }

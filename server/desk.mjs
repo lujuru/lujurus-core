@@ -1,0 +1,254 @@
+// Trading desk: the shared room John's eight paper-trading bots work in. Paper money only: there is no wallet,
+// key, signing or real order code anywhere in these bots, and nothing here can move real funds.
+//   Scanner   finds coins everywhere it can see them and keeps live prices on them.          (scanner.mjs)
+//   Analyst   thinks each coin through (basics, chart, safety, story) and says BUY, WATCH or REJECT. (analyst.mjs)
+//   Risk      decides which lanes may take a signal and how big: limits, cooldowns, daily loss.  (risk.mjs)
+//   Executor  fills paper orders at a fresh price with fees, price impact and slippage.         (executor.mjs)
+//   Manager   watches every open position and calls the exits: stop, take profit, trailing.     (manager.mjs)
+//   Brain     follows what happened next to every coin judged, bought or not, learns from it,
+//             and feeds that back to the Analyst; also benches setups that keep losing.        (brain.mjs)
+//   Backup    copies the desk to safe backups and checks the database stays healthy.          (backup.mjs)
+//   Bridge    connects the desk to HQ (the Trader tab) and to the bot hub feed.               (bridge.mjs)
+// Lanes: several strategies trade the same coins side by side, each with its own paper money, plus a random
+// control lane, so the numbers show which approach really works instead of guessing.
+// Hand-offs go through this desk's tables: candidates → decisions → orders → positions → outcomes.
+import { DatabaseSync } from 'node:sqlite';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+export const DEFAULTS = {
+  chains: ['solana'],
+  startBalance: 1000,
+  positionPct: 4, maxPositionUsd: 80, maxOpen: 5,
+  minLiquidity: 8000, minMcap: 10000, maxMcap: 8000000, minAgeMin: 15, maxAgeHours: 96,
+  maxRunPct: 140,            // how far above its 60-minute low a coin may already be
+  stopLossPct: 15, tp1Pct: 35, tp1SellPct: 50, trailPct: 20, timeStopMin: 60, maxHoldHours: 24,
+  minScore: 62, requireChart: true, requireSafety: true, cooldownHours: 12, dailyLossPct: 12,
+  feePct: 1, slipPct: 0.5, learning: true, benchLosers: true,
+  lanes: { main: true, early: true, momentum: true, random: true },
+};
+// What each setting may be. Anything else sent to the desk is ignored.
+const RULES = {
+  startBalance: [100, 1e6], positionPct: [0.5, 25], maxPositionUsd: [5, 1e5], maxOpen: [1, 20],
+  minLiquidity: [1000, 1e7], minMcap: [1000, 1e9], maxMcap: [1e4, 1e11], minAgeMin: [0, 1440], maxAgeHours: [1, 24 * 90],
+  maxRunPct: [10, 2000], stopLossPct: [3, 60], tp1Pct: [5, 500], tp1SellPct: [10, 100], trailPct: [3, 60],
+  timeStopMin: [10, 1440], maxHoldHours: [1, 168], minScore: [30, 95], cooldownHours: [0, 168], dailyLossPct: [2, 100],
+  feePct: [0, 5], slipPct: [0, 5],
+};
+const BOOLS = ['requireChart', 'requireSafety', 'learning', 'benchLosers'];
+// The lanes. Each judges the Analyst's work its own way; Risk applies the same limits to all.
+export const LANES = {
+  main: { name: 'Main', does: 'Buys what the Analyst calls BUY: a setup, a clean safety check and a score over your minimum.' },
+  early: { name: 'Early', does: 'Gets in young: pools under 6 hours and under $300k market cap, no insiders, top 10 wallets under 30%, buyers ahead, not yet run far.' },
+  momentum: { name: 'Momentum', does: 'Rides moves already happening: up 25%+ in an hour, trend up, volume speeding up, still under your chase limit.' },
+  random: { name: 'Random', does: 'Control group. Each time Main buys, it buys a random coin that passed safety. If Main cannot beat this, the brain is not adding anything.' },
+};
+export const CHAINS = { solana: { gecko: 'solana', label: 'Solana' }, bsc: { gecko: 'bsc', label: 'BNB Chain', hp: 56 }, base: { gecko: 'base', label: 'Base', hp: 8453 }, robinhood: { gecko: 'robinhood', label: 'Robinhood Chain' } };
+// The settings that change how it trades; a change gives a new strategy version so results stay comparable.
+const STRATEGY = ['positionPct', 'maxPositionUsd', 'maxOpen', 'minLiquidity', 'minMcap', 'maxMcap', 'minAgeMin', 'maxAgeHours', 'maxRunPct',
+  'stopLossPct', 'tp1Pct', 'tp1SellPct', 'trailPct', 'timeStopMin', 'maxHoldHours', 'minScore', 'requireChart', 'requireSafety', 'chains', 'learning', 'benchLosers'];
+
+export let db = null;
+export function openDesk(dataDir) {
+  if (db) return db;
+  db = new DatabaseSync(path.join(dataDir, 'desk.sqlite'));
+  db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
+    CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+    CREATE TABLE IF NOT EXISTS candidates (key TEXT PRIMARY KEY, chain TEXT, token TEXT, pair TEXT, symbol TEXT, name TEXT, first_seen INTEGER, last_seen INTEGER,
+      sources TEXT, data TEXT, samples TEXT, checked_at INTEGER DEFAULT 0, score REAL, verdict TEXT, note TEXT);
+    CREATE TABLE IF NOT EXISTS decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, chain TEXT, token TEXT, pair TEXT, symbol TEXT, name TEXT,
+      verdict TEXT, score REAL, base_score REAL, brain_adj REAL, setup TEXT, price REAL, mcap REAL, liq REAL, features TEXT, steps TEXT, version TEXT,
+      taken INTEGER DEFAULT 0, lane TEXT, peak_1h REAL, trough_1h REAL, peak_4h REAL, trough_4h REAL, out_15m REAL, out_1h REAL, out_4h REAL,
+      last_ratio REAL, label INTEGER, done INTEGER DEFAULT 0, checked_at INTEGER DEFAULT 0, misses INTEGER DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS d_at ON decisions (at);
+    CREATE INDEX IF NOT EXISTS d_open ON decisions (done, at);
+    CREATE INDEX IF NOT EXISTS d_tok ON decisions (token, at);
+    CREATE TABLE IF NOT EXISTS positions (id INTEGER PRIMARY KEY AUTOINCREMENT, lane TEXT, chain TEXT, token TEXT, pair TEXT, symbol TEXT, name TEXT,
+      opened_at INTEGER, entry_price REAL, entry_mcap REAL, entry_liq REAL, size_usd REAL, qty REAL, remaining REAL, cost_usd REAL,
+      peak_price REAL, stop_price REAL, tp1_done INTEGER DEFAULT 0, last_price REAL, last_mcap REAL, last_liq REAL, last_seen INTEGER,
+      status TEXT DEFAULT 'open', closed_at INTEGER, exit_reason TEXT, proceeds_usd REAL DEFAULT 0, pnl_usd REAL, decision_id INTEGER, version TEXT, setup TEXT, score REAL);
+    CREATE INDEX IF NOT EXISTS p_status ON positions (status, lane);
+    CREATE TABLE IF NOT EXISTS fills (id INTEGER PRIMARY KEY AUTOINCREMENT, position_id INTEGER, at INTEGER, side TEXT, quote_price REAL, fill_price REAL,
+      qty REAL, usd REAL, fee_usd REAL, impact_pct REAL, reason TEXT);
+    CREATE TABLE IF NOT EXISTS equity (at INTEGER, lane TEXT, equity REAL, cash REAL, open_value REAL);
+    CREATE INDEX IF NOT EXISTS e_at ON equity (lane, at);
+    CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, lane TEXT, side TEXT, decision_id INTEGER, position_id INTEGER,
+      chain TEXT, token TEXT, pair TEXT, symbol TEXT, name TEXT, usd REAL, fraction REAL, reason TEXT, status TEXT DEFAULT 'pending', note TEXT, tries INTEGER DEFAULT 0, done_at INTEGER);
+    CREATE INDEX IF NOT EXISTS o_status ON orders (status);
+    CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, bot TEXT, kind TEXT, text TEXT, ref TEXT);`);
+  return db;
+}
+
+export const kv = {
+  get(k, d = null) { const r = db.prepare('SELECT v FROM kv WHERE k = ?').get(k); if (!r) return d; try { return JSON.parse(r.v); } catch { return d; } },
+  set(k, v) { db.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(k, JSON.stringify(v)); },
+};
+
+export function settings() { return { ...DEFAULTS, ...kv.get('settings', {}) }; }
+export function saveSettings(input) {
+  const cur = settings(), out = { ...cur }, changed = [];
+  for (const [k, [lo, hi]] of Object.entries(RULES)) {
+    if (input[k] === undefined || input[k] === '') continue;
+    const n = Number(input[k]);
+    if (!Number.isFinite(n)) return { error: `${k} must be a number` };
+    const v = Math.min(hi, Math.max(lo, n));
+    if (v !== cur[k]) { out[k] = v; changed.push(k); }
+  }
+  for (const k of BOOLS) if (typeof input[k] === 'boolean' && input[k] !== cur[k]) { out[k] = input[k]; changed.push(k); }
+  if (input.lanes && typeof input.lanes === 'object') {
+    const l = { ...cur.lanes };
+    for (const k of Object.keys(LANES)) if (typeof input.lanes[k] === 'boolean') l[k] = input.lanes[k];
+    if (JSON.stringify(l) !== JSON.stringify(cur.lanes)) { out.lanes = l; changed.push('lanes'); }
+  }
+  if (Array.isArray(input.chains)) {
+    const c = [...new Set(input.chains.filter(x => CHAINS[x]))];
+    if (!c.length) return { error: 'Pick at least one chain' };
+    if (c.join() !== cur.chains.join()) { out.chains = c; changed.push('chains'); }
+  }
+  if (out.minMcap >= out.maxMcap) return { error: 'The lowest market cap must be below the highest' };
+  kv.set('settings', out);
+  if (changed.length) log('desk', 'settings', `Settings changed: ${changed.join(', ')}. Strategy ${version(out)}.`);
+  return { ok: true, settings: out, version: version(out), changed };
+}
+export function version(s = settings()) {
+  const pick = Object.fromEntries(STRATEGY.map(k => [k, s[k]]));
+  return 'v' + crypto.createHash('sha1').update(JSON.stringify(pick)).digest('hex').slice(0, 6);
+}
+// The desk is running unless John stopped it. Each bot also has its own pause on the Bots tab.
+export const running = () => kv.get('running', true);
+
+export function log(botId, kind, text, ref = null) {
+  db.prepare('INSERT INTO events (at, bot, kind, text, ref) VALUES (?, ?, ?, ?, ?)').run(Date.now(), botId, kind, String(text).slice(0, 400), ref == null ? null : String(ref));
+}
+export function events(limit = 60, since = 0) {
+  return db.prepare('SELECT * FROM events WHERE id > ? ORDER BY id DESC LIMIT ?').all(since, limit);
+}
+
+/* ---------- outside sources, each with its own budget so free limits always hold ---------- */
+const UA = 'Mozilla/5.0 (compatible; lujurus-desk/1.0)';
+const BUDGET = { dex: 200, dexMeta: 40, gecko: 8, rug: 12, honeypot: 10, news: 3, pump: 6 };   // requests per minute
+const spent = {}, cool = {};
+export const health = {};   // per source: ok and error counts today, last error
+export function canUse(source) {
+  const now = Date.now();
+  if (cool[source] && cool[source] > now) return false;
+  const list = spent[source] || (spent[source] = []);
+  while (list.length && list[0] < now - 60e3) list.shift();
+  return list.length < (BUDGET[source] || 30);
+}
+const day = () => new Date().toISOString().slice(0, 10);
+function mark(source, ok, err) {
+  const h = health[source] || (health[source] = { day: day(), ok: 0, err: 0, last: null, cooling: 0 });
+  if (h.day !== day()) Object.assign(h, { day: day(), ok: 0, err: 0 });
+  if (ok) h.ok++; else { h.err++; h.last = { at: Date.now(), message: String(err).slice(0, 160) }; }
+  h.cooling = cool[source] && cool[source] > Date.now() ? cool[source] : 0;
+}
+// get(url, source, me): me is the calling bot's hub handle, so its card shows its own source use.
+export async function get(url, source, me, { as = 'json', ms = 12000, headers = {} } = {}) {
+  if (!canUse(source)) { const e = new Error(source + ' is resting to stay inside its free limit'); e.budget = true; throw e; }
+  spent[source].push(Date.now());
+  if (me) me.use(source);
+  try {
+    const r = await fetch(url, { headers: { 'User-Agent': UA, Accept: as === 'json' ? 'application/json' : '*/*', ...headers }, signal: AbortSignal.timeout(ms) });
+    if (r.status === 429 || r.status === 403) { cool[source] = Date.now() + 120e3; throw new Error(`${source} asked us to slow down (${r.status})`); }
+    if (!r.ok) throw new Error(`${source} answered ${r.status}`);
+    const out = as === 'json' ? await r.json() : await r.text();
+    mark(source, true);
+    return out;
+  } catch (e) { mark(source, false, e.message); throw e; }
+}
+
+// Current pair data for many tokens on one chain (30 per request). Picks each token's deepest pool, or the given pair.
+export async function pairs(chain, tokens, me, want = {}) {
+  const out = new Map();
+  for (let i = 0; i < tokens.length; i += 30) {
+    const batch = tokens.slice(i, i + 30);
+    const list = await get(`https://api.dexscreener.com/tokens/v1/${chain}/${batch.join(',')}`, 'dex', me);
+    for (const p of Array.isArray(list) ? list : []) {
+      const t = p.baseToken && p.baseToken.address; if (!t) continue;
+      const key = batch.find(x => x.toLowerCase() === t.toLowerCase()); if (!key) continue;
+      const prev = out.get(key), pin = want[key];
+      if (pin) { if (p.pairAddress === pin) out.set(key, p); else if (!prev) out.set(key, p); continue; }
+      if (!prev || (p.liquidity?.usd || 0) > (prev.liquidity?.usd || 0)) out.set(key, p);
+    }
+  }
+  return out;
+}
+
+/* ---------- paper fills: fee, price impact from pool depth, and a little slippage, on every buy and sell ---------- */
+export function fillBuy(usd, price, liq, s = settings()) {
+  const fee = usd * s.feePct / 100;
+  const impact = Math.min(0.5, (usd - fee) / Math.max(1, liq / 2));
+  const fill = price * (1 + impact) * (1 + s.slipPct / 100);
+  return { fee, impact, fill, qty: (usd - fee) / fill };
+}
+export function fillSell(qty, price, liq, s = settings()) {
+  const gross0 = qty * price;
+  const impact = Math.min(0.5, gross0 / Math.max(1, liq / 2));
+  const fill = price * (1 - impact) * (1 - s.slipPct / 100);
+  const gross = qty * fill, fee = gross * s.feePct / 100;
+  return { fee, impact, fill, usd: gross - fee };
+}
+
+/* ---------- features in buckets, used by the Analyst for scoring and by the Coach for learning ---------- */
+const tier = (v, cuts, names) => { if (v == null || !Number.isFinite(v)) return 'unknown'; for (let i = 0; i < cuts.length; i++) if (v < cuts[i]) return names[i]; return names[names.length - 1]; };
+export const BUCKET_LABEL = {
+  chain: 'Chain', liq: 'Liquidity', mcap: 'Market cap', age: 'Age', run: 'Already up from 60-min low', h1: '1-hour change', buys: 'Buyers vs sellers (1 h)',
+  vol: 'Volume pace', setup: 'Setup', socials: 'Socials and website', heat: 'Same-name coins (48 h)', news: 'News about the name', attention: 'Paid attention',
+  safety: 'Safety check', holders: 'Holder spread', insiders: 'Insider wallets', chart: 'Chart data', trending: 'Trending lists', discord: 'Mentioned in your Discord',
+};
+export function buckets(f) {
+  return {
+    chain: f.chain,
+    liq: tier(f.liq, [25e3, 60e3, 150e3, 500e3], ['under $25k', '$25k–60k', '$60k–150k', '$150k–500k', 'over $500k']),
+    mcap: tier(f.mcap, [100e3, 300e3, 1e6, 5e6], ['under $100k', '$100k–300k', '$300k–1M', '$1M–5M', 'over $5M']),
+    age: tier(f.ageMin, [60, 360, 1440, 4320], ['under 1 h', '1–6 h', '6–24 h', '1–3 days', 'over 3 days']),
+    run: tier(f.run, [20, 50, 100, 200], ['under 20%', '20–50%', '50–100%', '100–200%', 'over 200%']),
+    h1: tier(f.h1, [-10, 5, 25, 60], ['down over 10%', 'flat', 'up 5–25%', 'up 25–60%', 'up over 60%']),
+    buys: tier(f.buyShare, [0.45, 0.55, 0.65], ['more sellers', 'even', 'more buyers', 'mostly buyers']),
+    vol: tier(f.volPace, [0.7, 1.3, 2.5], ['slowing', 'steady', 'speeding up', 'surging']),
+    setup: f.setup || 'none',
+    socials: f.socials >= 2 ? '2 or more' : f.socials === 1 ? 'one' : 'none',
+    heat: f.copies == null ? 'unknown' : f.copies === 0 ? 'only one' : f.leader ? 'several, this one leads' : 'several, a copy',
+    news: f.news == null ? 'unknown' : f.news >= 3 ? '3 or more stories' : f.news >= 1 ? '1–2 stories' : 'none',
+    attention: f.boosted ? 'boosted' : f.takeover ? 'community takeover' : 'none',
+    safety: f.safety || 'unknown',
+    chart: f.chart ? 'candles' : 'no candles',
+    trending: f.trending ? 'trending' : 'not trending',
+    discord: f.discord ? 'yes' : 'no',
+    holders: tier(f.top10, [15, 25, 35], ['top 10 under 15%', 'top 10 15–25%', 'top 10 25–35%', 'top 10 over 35%']),
+    insiders: f.insiders == null ? 'unknown' : f.insiders === 0 ? 'none' : 'some',
+  };
+}
+
+// A lane's money: cash = start − money spent on buys + money back from sells; equity adds open positions at the last price.
+export function lane(laneId, s = settings()) {
+  const start = kv.get('start-' + laneId, s.startBalance);
+  const r = db.prepare(`SELECT COALESCE(SUM(cost_usd),0) spent, COALESCE(SUM(proceeds_usd),0) back,
+    COALESCE(SUM(CASE WHEN status='open' THEN remaining * COALESCE(last_price, entry_price) ELSE 0 END),0) openv,
+    COALESCE(SUM(CASE WHEN status='closed' THEN pnl_usd ELSE 0 END),0) realized,
+    SUM(CASE WHEN status='open' THEN 1 ELSE 0 END) open FROM positions WHERE lane = ?`).get(laneId);
+  const cash = start - r.spent + r.back;
+  return { lane: laneId, start, cash, openValue: r.openv, equity: cash + r.openv, realized: r.realized, open: r.open || 0 };
+}
+// Closed-trade numbers for a lane. A take-profit part-sale and the final sale count as one trade.
+export function laneStats(laneId, since = 0) {
+  const rows = db.prepare("SELECT * FROM positions WHERE lane = ? AND status = 'closed' AND closed_at >= ? ORDER BY closed_at").all(laneId, since);
+  const wins = rows.filter(r => r.pnl_usd > 0), losses = rows.filter(r => r.pnl_usd <= 0);
+  const gw = wins.reduce((a, r) => a + r.pnl_usd, 0), gl = -losses.reduce((a, r) => a + r.pnl_usd, 0);
+  const pct = r => (r.proceeds_usd / r.cost_usd - 1) * 100;
+  const reasons = {};
+  for (const r of rows) reasons[r.exit_reason] = (reasons[r.exit_reason] || 0) + 1;
+  // Worst fall from a high point in the lane's equity history.
+  let peak = -Infinity, dd = 0;
+  for (const e of db.prepare('SELECT equity FROM equity WHERE lane = ? AND at >= ? ORDER BY at').all(laneId, since)) { peak = Math.max(peak, e.equity); dd = Math.max(dd, peak > 0 ? (peak - e.equity) / peak : 0); }
+  return {
+    trades: rows.length, wins: wins.length, winRate: rows.length ? wins.length / rows.length : null,
+    pnl: gw - gl, profitFactor: gl > 0 ? gw / gl : wins.length ? null : null, avgPnl: rows.length ? (gw - gl) / rows.length : null,
+    avgWinPct: wins.length ? wins.reduce((a, r) => a + pct(r), 0) / wins.length : null, avgLossPct: losses.length ? losses.reduce((a, r) => a + pct(r), 0) / losses.length : null,
+    best: rows.length ? Math.max(...rows.map(pct)) : null, worst: rows.length ? Math.min(...rows.map(pct)) : null,
+    avgHoldMin: rows.length ? rows.reduce((a, r) => a + (r.closed_at - r.opened_at), 0) / rows.length / 60e3 : null, reasons, maxDrawdown: dd,
+  };
+}
+export const num = x => { const n = Number(x); return Number.isFinite(n) ? n : null; };
+export const usd = n => n == null ? '--' : (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: Math.abs(n) < 10 ? 2 : 0 });

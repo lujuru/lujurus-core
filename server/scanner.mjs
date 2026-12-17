@@ -1,0 +1,143 @@
+// Scanner: finds coins people are paying attention to right now and keeps them in a live pool for the Analyst.
+//   Where it looks (all free, no account):
+//     DEX Screener   newest boosts, most-boosted, newest token profiles, community takeovers  (every 2 min)
+//     GeckoTerminal  trending pools on each chain you trade                                    (every 5 min)
+//                    brand-new pools on each chain, to get in early                            (every 3 min)
+//     Pump.fun       its most active coins and the one closest to graduating (Solana)          (every 2 min)
+//   New coins still have to pass the Analyst's age, liquidity and safety checks before anything is bought.
+//   Every minute it refreshes price, liquidity, volume and buyer/seller counts for the whole pool and keeps
+//   its own price history per coin, so the Analyst can see the move without waiting for a chart warm-up.
+//   Coins that drop off every list for 6 hours leave the pool, unless the Trader holds them.
+import { bot, post } from './bots.mjs';
+import { db, get, pairs, settings, running, log, CHAINS, num } from './desk.mjs';
+
+const ROUND = 60e3, META_EVERY = 2 * 60e3, TREND_EVERY = 5 * 60e3, KEEP_MS = 6 * 3600e3, SAMPLES = 180;
+let me = null, lastMeta = 0, lastTrend = 0, lastNew = 0, lastPump = 0;
+const NEW_EVERY = 3 * 60e3, PUMP_EVERY = 2 * 60e3;
+
+export function startScanner() {
+  me = bot('scanner', { name: 'Scanner', does: 'Finds coins people are paying attention to (DEX Screener boosts, profiles, takeovers and GeckoTerminal trending) and keeps live prices on them.' });
+  setTimeout(round, 8e3);
+  setInterval(round, ROUND).unref();
+}
+
+async function discover(s) {
+  const found = new Map();   // chain:token -> { chain, token, sources:Set, boosted, takeover, trending }
+  const add = (chain, token, src, extra = {}) => {
+    if (!s.chains.includes(chain) || !token) return;
+    const k = chain + ':' + token;
+    const f = found.get(k) || { chain, token, sources: new Set() };
+    f.sources.add(src); Object.assign(f, extra); found.set(k, f);
+  };
+  const now = Date.now();
+  if (now - lastMeta > META_EVERY) {
+    lastMeta = now;
+    const feeds = [['token-boosts/latest/v1', 'boost', { boosted: true }], ['token-boosts/top/v1', 'top boost', { boosted: true }],
+      ['token-profiles/latest/v1', 'new profile', {}], ['community-takeovers/latest/v1', 'takeover', { takeover: true }]];
+    for (const [p, src, extra] of feeds) {
+      try { const list = await get('https://api.dexscreener.com/' + p, 'dexMeta', me); for (const x of Array.isArray(list) ? list : []) add(x.chainId, x.tokenAddress, src, extra); }
+      catch (e) { me.fail(e, 'A DEX Screener list did not answer'); }
+    }
+  }
+  if (now - lastTrend > TREND_EVERY) {
+    lastTrend = now;
+    for (const chain of s.chains) {
+      try {
+        const j = await get(`https://api.geckoterminal.com/api/v2/networks/${CHAINS[chain].gecko}/trending_pools?page=1`, 'gecko', me);
+        for (const p of j.data || []) {
+          const id = p.relationships && p.relationships.base_token && p.relationships.base_token.data && p.relationships.base_token.data.id;
+          if (id) add(chain, id.slice(id.indexOf('_') + 1), 'trending', { trending: true });
+        }
+      } catch (e) { if (!e.budget) me.fail(e, 'GeckoTerminal trending did not answer'); }
+    }
+  }
+  if (now - lastNew > NEW_EVERY) {
+    lastNew = now;
+    for (const chain of s.chains) {
+      try {
+        const j = await get(`https://api.geckoterminal.com/api/v2/networks/${CHAINS[chain].gecko}/new_pools?page=1`, 'gecko', me);
+        for (const p of j.data || []) {
+          const a = p.attributes || {}, id = p.relationships && p.relationships.base_token && p.relationships.base_token.data && p.relationships.base_token.data.id;
+          if (id && +a.reserve_in_usd >= s.minLiquidity / 2) add(chain, id.slice(id.indexOf('_') + 1), 'new pool', { fresh: true });
+        }
+      } catch (e) { if (!e.budget) me.fail(e, 'GeckoTerminal new pools did not answer'); }
+    }
+  }
+  if (s.chains.includes('solana') && now - lastPump > PUMP_EVERY) {
+    lastPump = now;
+    // Pump.fun's own site feed (unofficial, no key). If it refuses servers, the other sources still cover graduated coins.
+    for (const [u, src] of [['https://frontend-api-v3.pump.fun/coins?offset=0&limit=50&sort=last_trade_timestamp&order=DESC&includeNsfw=false', 'pump.fun active'],
+      ['https://frontend-api-v3.pump.fun/coins/king-of-the-hill?includeNsfw=false', 'pump.fun king of the hill']]) {
+      try {
+        const j = await get(u, 'pump', me, { headers: { Origin: 'https://pump.fun', Referer: 'https://pump.fun/' } });
+        const list = Array.isArray(j) ? j : Array.isArray(j && j.coins) ? j.coins : j && j.mint ? [j] : [];
+        for (const c of list) if (c.mint && (+c.usd_market_cap || 0) >= Math.min(s.minMcap, 25000)) add('solana', c.mint, src, { pump: true });
+      } catch (e) { if (!e.budget) me.fail(e, 'Pump.fun did not answer'); }
+    }
+  }
+  return found;
+}
+
+function snapshot(p, f) {
+  const info = p.info || {};
+  const socials = (info.socials || []).filter(x => x && x.url);
+  const sites = (info.websites || []).filter(x => x && x.url && !/(^|\.)(x|twitter)\.com\//i.test(x.url));
+  return {
+    price: num(p.priceUsd), liq: num(p.liquidity && p.liquidity.usd), mcap: num(p.marketCap) ?? num(p.fdv), fdv: num(p.fdv),
+    created: p.pairCreatedAt || null, pc: p.priceChange || {}, tx: p.txns || {}, vol: p.volume || {},
+    socials: socials.length + (sites.length ? 1 : 0), socialTypes: socials.map(x => x.type).filter(Boolean), site: sites[0] ? sites[0].url : null,
+    dex: p.dexId, quote: p.quoteToken && p.quoteToken.symbol, url: p.url, image: info.imageUrl || null,
+    boosted: !!(f.boosted || (p.boosts && p.boosts.active)), takeover: !!f.takeover, trending: !!f.trending,
+  };
+}
+
+async function round() {
+  if (me.paused || !running()) { me.beat(me.paused ? 'Paused' : 'Desk stopped'); return; }
+  const s = settings();
+  try {
+    me.beat('Looking for coins people are watching');
+    const found = await discover(s);
+    const now = Date.now();
+    // Merge new finds into the pool.
+    const up = db.prepare(`INSERT INTO candidates (key, chain, token, first_seen, last_seen, sources) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET last_seen = excluded.last_seen, sources = excluded.sources`);
+    let fresh = 0;
+    for (const [k, f] of found) {
+      const old = db.prepare('SELECT sources, data FROM candidates WHERE key = ?').get(k);
+      const src = new Set([...(old ? JSON.parse(old.sources || '[]') : []), ...f.sources]);
+      if (!old) fresh++;
+      up.run(k, f.chain, f.token, now, now, JSON.stringify([...src]));
+      if (old && old.data) { const d = JSON.parse(old.data); d.boosted = d.boosted || !!f.boosted; d.takeover = d.takeover || !!f.takeover; d.trending = !!f.trending || d.trending; db.prepare('UPDATE candidates SET data = ? WHERE key = ?').run(JSON.stringify(d), k); }
+      else if (!old) db.prepare('UPDATE candidates SET data = ? WHERE key = ?').run(JSON.stringify({ boosted: !!f.boosted, takeover: !!f.takeover, trending: !!f.trending }), k);
+    }
+    // Drop coins nobody lists any more, except ones the Trader holds.
+    const held = new Set(db.prepare("SELECT chain || ':' || token k FROM positions WHERE status = 'open'").all().map(r => r.k));
+    for (const r of db.prepare('SELECT key FROM candidates WHERE last_seen < ?').all(now - KEEP_MS)) if (!held.has(r.key)) db.prepare('DELETE FROM candidates WHERE key = ?').run(r.key);
+    // Refresh live numbers for the whole pool, one chain at a time.
+    me.beat('Refreshing prices for the pool');
+    let refreshed = 0;
+    for (const chain of Object.keys(CHAINS)) {
+      const rows = db.prepare('SELECT key, token, pair, data, samples FROM candidates WHERE chain = ?').all(chain);
+      if (!rows.length) continue;
+      const want = Object.fromEntries(rows.filter(r => r.pair).map(r => [r.token, r.pair]));
+      let got;
+      try { got = await pairs(chain, rows.map(r => r.token), me, want); } catch (e) { me.fail(e, 'Prices did not refresh'); continue; }
+      for (const r of rows) {
+        const p = got.get(r.token); if (!p) continue;
+        const prev = r.data ? JSON.parse(r.data) : {};
+        const snap = snapshot(p, prev);
+        if (snap.price == null) continue;
+        const samples = r.samples ? JSON.parse(r.samples) : [];
+        samples.push([now, snap.price, Math.round(snap.liq || 0)]);
+        while (samples.length > SAMPLES) samples.shift();
+        db.prepare('UPDATE candidates SET pair = ?, symbol = ?, name = ?, data = ?, samples = ? WHERE key = ?')
+          .run(r.pair || p.pairAddress, p.baseToken.symbol || '', p.baseToken.name || '', JSON.stringify(snap), JSON.stringify(samples), r.key);
+        refreshed++;
+      }
+    }
+    const pool = db.prepare('SELECT COUNT(*) n FROM candidates').get().n;
+    if (fresh) log('scanner', 'found', `Found ${fresh} new coin${fresh === 1 ? '' : 's'}. Watching ${pool} in total.`);
+    post('scanner', 'scanner', { pool, fresh, refreshed, chains: s.chains }, 'scanner-round');
+    me.done(`Watching ${pool} coins · ${fresh} new this round`);
+  } catch (e) { me.fail(e, 'Round failed; trying again in a minute'); }
+}
