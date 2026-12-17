@@ -6,10 +6,12 @@ import { STORY } from './overrides.mjs';
 /* Lujurus HQ · Discord archive
    One read-only bot. Each server it is in gets its own SQLite Durable Object, so data from different servers never mixes.
    The collector runs on Durable Object alarms in Cloudflare, so nothing depends on John's computer or phone.
-   Access needs the HQ password AND a GitHub sign-in as the allowed account.
+   Access needs the HQ password AND a second lock: the Discord password (DISCORD_PASSWORD) or,
+   if that isn't set, a GitHub sign-in as the allowed account.
 
    Secrets (Cloudflare dashboard > Workers > claude-hq > Settings > Variables and Secrets, type Secret):
      DISCORD_TOKEN         bot token from the Discord developer portal
+     DISCORD_PASSWORD      the archive's own password (when set, it replaces the GitHub sign-in)
      GITHUB_CLIENT_ID      from the GitHub OAuth app
      GITHUB_CLIENT_SECRET  from the GitHub OAuth app
 */
@@ -18,6 +20,8 @@ const API = 'https://discord.com/api/v10';
 const UA = 'DiscordBot (https://claude-hq.lujurus.workers.dev, 1.0)';
 const GH_COOKIE = 'hq_gh';
 const GH_HOURS = 12;
+const PW_COOKIE = 'hq_dpw';
+const PW_DAYS = 30;
 const allowedUser = env => String(env.GITHUB_USER || 'lujuru').toLowerCase();
 
 const MSG_TYPES = new Set([0, 2, 5, 10, 11, 12, 13]);   // channels that hold messages
@@ -48,11 +52,29 @@ const maxId = (a, b) => !a ? b : !b ? a : (big(a) > big(b) ? a : b);
 const minId = (a, b) => !a ? b : !b ? a : (big(a) < big(b) ? a : b);
 
 /* ---------- GitHub sign-in (second lock) ---------- */
+// Requests HQ let in through its read-only share link. Only the Worker can add to this set, so it cannot be forged.
+export const shareRequests = new WeakSet();
 async function hmacKey(env) {
   return crypto.subtle.importKey('raw', new TextEncoder().encode('hq-discord:' + env.GITHUB_CLIENT_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 }
+// Password lock: the cookie is signed with a key made from the password, so changing the password signs everyone out.
+async function pwKey(env) {
+  return crypto.subtle.importKey('raw', new TextEncoder().encode('hq-discord-pw:' + env.DISCORD_PASSWORD), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+}
+async function pwSignedIn(req, env) {
+  if (!env.DISCORD_PASSWORD) return false;
+  const c = readCookie(req, PW_COOKIE); if (!c) return false;
+  const [exp, sig] = c.split('.'); if (!/^\d{13}$/.test(exp || '') || !sig || +exp < Date.now()) return false;
+  try {
+    const raw = Uint8Array.from(atob(sig.replace(/-/g, '+').replace(/_/g, '/')), x => x.charCodeAt(0));
+    return await crypto.subtle.verify('HMAC', await pwKey(env), raw, new TextEncoder().encode('discord:' + exp));
+  } catch { return false; }
+}
+const lockInfo = env => ({ locked: true, password: !!env.DISCORD_PASSWORD, github: !env.DISCORD_PASSWORD && !!(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET) });
 async function signedIn(req, env) {
-  if (!env.GITHUB_CLIENT_SECRET) return false;
+  if (shareRequests.has(req) && req.method === 'GET') return true;
+  if (await pwSignedIn(req, env)) return true;
+  if (env.DISCORD_PASSWORD || !env.GITHUB_CLIENT_SECRET) return false;
   const c = readCookie(req, GH_COOKIE); if (!c) return false;
   const [body, sig] = c.split('.'); if (!body || !sig) return false;
   try {
@@ -66,7 +88,26 @@ const cookie = (name, val, maxAge) => `${name}=${val}; Path=/; Max-Age=${maxAge}
 
 export async function discordAuth(req, env, url) {
   const step = url.pathname.slice('/discord/auth/'.length);
-  if (step === 'out') return new Response(null, { status: 302, headers: { Location: '/discord', 'Set-Cookie': cookie(GH_COOKIE, '', 0) } });
+  if (step === 'out') {
+    const h = new Headers({ Location: '/discord' });
+    h.append('Set-Cookie', cookie(GH_COOKIE, '', 0)); h.append('Set-Cookie', cookie(PW_COOKIE, '', 0));
+    return new Response(null, { status: 302, headers: h });
+  }
+  if (step === 'password') {
+    const back = msg => new Response(null, { status: 303, headers: { Location: '/discord' + (msg ? '?lock=' + msg : '') } });
+    if (req.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
+    if (req.headers.get('Origin') !== url.origin) return new Response('Bad request', { status: 403 });
+    if (!env.DISCORD_PASSWORD) return back('unset');
+    const ip = req.headers.get('CF-Connecting-IP') || 'unknown';
+    if (env.HQ_LOGIN_LIMIT && !(await env.HQ_LOGIN_LIMIT.limit({ key: 'discord:' + ip })).success) return back('slow');
+    const typed = String((await req.formData().catch(() => null))?.get('password') || '').slice(0, 256);
+    const digest = v => crypto.subtle.digest('SHA-256', new TextEncoder().encode(v));
+    const [a, b] = await Promise.all([digest(typed), digest(env.DISCORD_PASSWORD)]);
+    if (!typed || !crypto.subtle.timingSafeEqual(a, b)) return back('wrong');
+    const exp = String(Date.now() + PW_DAYS * 86400e3);
+    const sig = b64u(await crypto.subtle.sign('HMAC', await pwKey(env), new TextEncoder().encode('discord:' + exp)));
+    return new Response(null, { status: 303, headers: { Location: '/discord', 'Set-Cookie': cookie(PW_COOKIE, exp + '.' + sig, PW_DAYS * 86400) } });
+  }
   if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) return new Response('GitHub sign-in is not set up yet.', { status: 503 });
   const redirect = url.origin + '/discord/auth/callback';
   if (step === 'start') {
@@ -102,7 +143,7 @@ const call = async (stub, path, body) => (await stub.fetch('https://d' + path, b
 // When the own server is linked (CORE_URL + CORE_KEY), HQ only checks the locks here and hands the request to it.
 // The server holds the archive and runs the bot 24/7, so none of Cloudflare's daily storage limits apply.
 async function toCore(req, env, url) {
-  if (!env.CORE_TRUSTED && !await signedIn(req, env)) return json({ locked: true, github: !!(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET) }, 401);
+  if (!env.CORE_TRUSTED && !await signedIn(req, env)) return json(lockInfo(env), 401);
   if (req.method === 'POST' && req.headers.get('X-HQ') !== '1') return json({ error: 'Bad request' }, 400);
   const h = new Headers({ 'X-Core-Key': env.CORE_KEY });
   for (const k of ['Range', 'Content-Type', 'X-HQ']) { const v = req.headers.get(k); if (v) h.set(k, v); }
@@ -115,7 +156,7 @@ async function toCore(req, env, url) {
 
 export async function discordApi(req, env, url) {
   if (env.CORE_URL && env.CORE_KEY) return toCore(req, env, url);
-  if (!env.CORE_TRUSTED && !await signedIn(req, env)) return json({ locked: true, github: !!(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET) }, 401);
+  if (!env.CORE_TRUSTED && !await signedIn(req, env)) return json(lockInfo(env), 401);
   if (req.method === 'POST' && req.headers.get('X-HQ') !== '1') return json({ error: 'Bad request' }, 400);
   const path = url.pathname.slice('/api/d'.length);
   const reg = archive(env, '_registry');
@@ -236,7 +277,7 @@ export class DiscordArchive extends DurableObject {
     for (const col of ['media_done INTEGER DEFAULT 0', 'media_before TEXT']) { try { this.sql.exec('ALTER TABLE ch ADD COLUMN ' + col); } catch {} }
     try { this.sql.exec('ALTER TABLE messages ADD COLUMN extra TEXT'); } catch {}
     try { this.sql.exec('CREATE INDEX IF NOT EXISTS att_ch ON att (channel_id)'); } catch {}
-    for (const col of ['proxy TEXT', 'thumb INTEGER DEFAULT 0', 'crc INTEGER', 'shard INTEGER', 'ttype TEXT']) { try { this.sql.exec('ALTER TABLE att ADD COLUMN ' + col); } catch {} }
+    for (const col of ['proxy TEXT', 'thumb INTEGER DEFAULT 0', 'crc INTEGER', 'shard INTEGER', 'ttype TEXT', 'ptries INTEGER DEFAULT 0']) { try { this.sql.exec('ALTER TABLE att ADD COLUMN ' + col); } catch {} }
     try { this.sql.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS msg_fts USING fts5(content, author, tokenize='unicode61 remove_diacritics 2')`); this.fts = true; }
     catch { this.fts = false; }
   }
@@ -864,7 +905,38 @@ export class DiscordArchive extends DurableObject {
       if (!old.length) this.set('migrated', true);
       for (const a of old) { if (ops.n > BATCH + 30) break; if (!(await this.migrateOne(a, ops))) break; }
     }
-    return queue.length > count || chans.some(c => !c.removed && c.done && !c.media_done && !c.error) || !this.get('migrated');
+    const previewsLeft = count < MEDIA_PER_RUN && !ops.pause && !this.get('previews_done') ? await this.previewWork(ops) : false;
+    return queue.length > count || chans.some(c => !c.removed && c.done && !c.media_done && !c.error) || !this.get('migrated') || previewsLeft;
+  }
+
+  // Saved photos and videos that have no small preview get one, a few each run, so the library grid
+  // shows previews instead of loading every original. Each file gets two tries; the original is never touched.
+  async previewWork(ops) {
+    const rows = this.sql.exec(`SELECT id, msg_id, channel_id, type, w, h, shard FROM att WHERE saved = 1 AND thumb = 0 AND shard IS NOT NULL
+      AND COALESCE(ptries, 0) < 2 AND (type LIKE 'image/%' OR type LIKE 'video/%') ORDER BY ts DESC LIMIT 4`).toArray();
+    for (const a of rows) {
+      if (ops.pause || ops.n >= BATCH) return true;
+      this.sql.exec('UPDATE att SET ptries = COALESCE(ptries, 0) + 1 WHERE id = ?', a.id);
+      let m;
+      try { m = await this.api(`/channels/${a.channel_id}/messages/${a.msg_id}`, ops); }
+      catch (e) { if (!e.access) throw e; this.sql.exec('UPDATE att SET ptries = 9 WHERE id = ?', a.id); continue; }
+      const src = this.mediaOf(m).find(x => x.id === a.id);
+      if (!src || !src.proxy_url) continue;
+      try {
+        const w = 640, h = a.w && a.h ? Math.round(w * a.h / a.w) : 640;
+        const t = await fetch(src.proxy_url + (src.proxy_url.includes('?') ? '&' : '?') + `width=${w}&height=${h}` + (/^video\//.test(a.type) ? '&format=webp' : ''));
+        const ct = t.headers.get('Content-Type') || '';
+        if (!t.ok || !/^image\//.test(ct)) continue;
+        const d = new Uint8Array(await t.arrayBuffer());
+        if (!d.length || d.length > CHUNK) continue;
+        ops.n++;
+        const res = await this.shardStub(a.shard).fetch(`https://d/s-put?id=${encodeURIComponent(a.id + ':t')}&part=0`, { method: 'POST', body: d });
+        if (res.ok) this.sql.exec('UPDATE att SET thumb = 1, ttype = ? WHERE id = ?', ct, a.id);
+      } catch {}
+    }
+    // Checked again with the twice-a-day recount, so files saved later without a preview are picked up too.
+    if (!rows.length) { this.set('previews_done', true); return false; }
+    return true;
   }
 
   /* ----- a storage shard (same class, different name) ----- */
@@ -970,7 +1042,7 @@ export class DiscordArchive extends DurableObject {
       this.log('info', 'Re-checking every channel from the start for forwards, GIFs, link images, stickers, polls, and private threads');
     }
     // keep the running totals honest twice a day
-    if (now - (this.get('recount', 0)) > 12 * 3600e3) { this.set('tot', null); this.tot(); this.mtot(true); this.set('recount', now); }
+    if (now - (this.get('recount', 0)) > 12 * 3600e3) { this.set('previews_done', false); this.set('tot', null); this.tot(); this.mtot(true); this.set('recount', now); }
     try {
       if (now - this.get('last_sync', 0) > SYNC_EVERY) await this.syncChannels(ops);
       const chans = this.chans().filter(c => !c.removed);
