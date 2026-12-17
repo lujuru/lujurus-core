@@ -374,6 +374,8 @@ export class DiscordArchive extends DurableObject {
         if (this.get('running')) await this.ctx.storage.setAlarm(Date.now() + 500);
         return json(this.status(true));
       }
+      if (p === 'forget' && post) return json(await this.forget(body.names || []));
+      if (p === 's-del' && post) { const ids = (body.ids || []).slice(0, 500); for (const id of ids) this.sql.exec('DELETE FROM blob WHERE key = ? OR key = ?', String(id), String(id) + ':t'); return json({ ok: true }); }
       if (p === 'search') return json(this.search(url.searchParams));
       if (p === 'export') return json(this.exportPage(url.searchParams));
       if (p === 'insights') return json(this.insights());
@@ -406,6 +408,37 @@ export class DiscordArchive extends DurableObject {
     const byId = new Map(rows.map(r => [r.id, r]));
     for (const r of rows) r.parent_selected = r.parent_id && byId.has(r.parent_id) ? byId.get(r.parent_id).selected : 0;
     this.chCache = { v: this.chVer, rows }; return rows;
+  }
+  // Removes channels for good, by name: their messages, search entries, photos and stored files, plus any
+  // threads and channels under them. They are remembered, so a later channel sync never brings them back.
+  async forget(names) {
+    const norm = x => String(x || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]/g, '');
+    const want = new Set(names.map(norm).filter(Boolean));
+    const all = this.sql.exec('SELECT id, name, parent_id FROM ch').toArray();
+    const ids = new Set(all.filter(c => want.has(norm(c.name))).map(c => c.id));
+    for (let grew = true; grew;) { grew = false; for (const c of all) if (c.parent_id && ids.has(c.parent_id) && !ids.has(c.id)) { ids.add(c.id); grew = true; } }
+    const out = { channels: [], messages: 0, files: 0 };
+    for (const id of ids) {
+      out.channels.push(all.find(c => c.id === id).name);
+      const atts = this.sql.exec('SELECT id, shard FROM att WHERE channel_id = ?', id).toArray();
+      const byShard = {};
+      for (const a of atts) { this.sql.exec('DELETE FROM blob WHERE key = ? OR key = ?', a.id, a.id + ':t'); if (a.shard != null) (byShard[a.shard] || (byShard[a.shard] = [])).push(a.id); }
+      for (const [k, list] of Object.entries(byShard)) for (let i = 0; i < list.length; i += 400) await this.shardStub(+k).fetch('https://d/s-del', { method: 'POST', body: JSON.stringify({ ids: list.slice(i, i + 400) }) });
+      if (this.fts) this.sql.exec('DELETE FROM msg_fts WHERE rowid IN (SELECT rid FROM messages WHERE channel_id = ?)', id);
+      out.messages += this.sql.exec('SELECT COUNT(*) AS n FROM messages WHERE channel_id = ?', id).one().n;
+      out.files += atts.length;
+      this.sql.exec('DELETE FROM messages WHERE channel_id = ?', id);
+      this.sql.exec('DELETE FROM att WHERE channel_id = ?', id);
+      this.sql.exec('DELETE FROM ch WHERE id = ?', id);
+      this.set('cls:' + id, null);
+    }
+    if (ids.size) {
+      this.set('forgotten', [...new Set([...this.get('forgotten', []), ...ids])]);
+      this.set('tot', null); this.tot(); this.mtot(true); this.touch();
+      this.log('info', `Removed for good: ${out.channels.map(n => '#' + n).join(', ')} (${out.messages} messages, ${out.files} files)`);
+      this.flush && this.flush();
+    }
+    return out;
   }
   touch() { this.chVer = (this.chVer || 0) + 1; }
   status(full) {
@@ -523,6 +556,9 @@ export class DiscordArchive extends DurableObject {
   }
 
   upsertChannel(c, extra = {}) {
+    // Channels John removed for good never come back, and neither do their threads.
+    const gone = this.get('forgotten', []);
+    if (gone.includes(c.id) || (c.parent_id && gone.includes(c.parent_id))) return;
     const thread = THREAD_TYPES.has(c.type) ? 1 : 0;
     const archived = thread ? (c.thread_metadata && c.thread_metadata.archived ? 1 : 0) : 0;
     const was = (this.chans() || []).find(x => x.id === c.id);

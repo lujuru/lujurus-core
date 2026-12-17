@@ -73,6 +73,15 @@ async function searchDiscord(name, since) {
   }
   return out;
 }
+// John asked (Dec 17) for these channels to be gone for good from the archive: messages, files, and future syncs.
+const forgetMark = path.join(DATA, 'forgot-2026-12-17');
+if (!fs.existsSync(forgetMark)) setTimeout(async () => {
+  try {
+    const r = await dapi('/s/823825736703017020/forget', { names: ['school', 'trades', 'bucket list room', 'outfit codes', 'farming kills'] });
+    console.log('channels removed:', JSON.stringify(r));
+    if (!r.error) fs.writeFileSync(forgetMark, JSON.stringify({ at: new Date().toISOString(), ...r }));
+  } catch (e) { console.error('channel removal failed:', e); }
+}, 5e3);
 startResearch(DATA, { searchDiscord, readHoldings: () => holdings('') });
 const cron = () => discordScheduled(env).catch(e => console.error('safety check failed:', e));
 setTimeout(cron, 15e3);
