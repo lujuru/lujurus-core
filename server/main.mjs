@@ -10,6 +10,8 @@ import { Readable } from 'node:stream';
 import { Namespace } from './do-shim.mjs';
 import { DiscordArchive, discordApi, discordScheduled } from './discord.mjs';
 import { startHoldings, holdings } from './holdings.mjs';
+import { startHub, external, cards, control, read } from './bots.mjs';
+import { startResearch, findings } from './research.mjs';
 
 const PORT = +process.env.PORT || 8080;
 const DATA = process.env.DATA_DIR || '/srv/lujurus/data';
@@ -21,7 +23,57 @@ env.DISCORD = new Namespace(DiscordArchive, env, path.join(DATA, 'objects'));
 try { fs.rmSync(path.join(DATA, 'wardrobe'), { recursive: true, force: true }); } catch (e) { console.error('wardrobe cleanup failed:', e); }
 const objects = env.DISCORD.boot();
 console.log('objects restored:', objects);
+startHub(DATA);
 startHoldings(DATA);
+
+/* ---------- the Discord collector on the bot hub ---------- */
+const dapi = async (p, body) => {
+  const u = new URL('https://core.local/api/d' + p);
+  const r = await discordApi(new Request(u, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-HQ': '1' }, body: JSON.stringify(body) }), env, u);
+  return r.json();
+};
+let discordPausedIds = [];
+external('discord', {
+  name: 'Discord collector', does: 'Reads your Discord servers and saves every message, photo and video. Tells the research bot when your coins are mentioned.',
+  control: async action => {
+    const servers = (await dapi('/status')).servers || [];
+    if (action === 'pause') {
+      discordPausedIds = servers.filter(s => s.running).map(s => s.id);
+      for (const id of discordPausedIds) await dapi(`/s/${id}/stop`, {});
+    } else {
+      const ids = discordPausedIds.length ? discordPausedIds : servers.filter(s => s.totals && s.totals.channelsPicked > 0).map(s => s.id);
+      for (const id of ids) { const r = await dapi(`/s/${id}/start`, {}); if (r.error) return r; }
+      discordPausedIds = [];
+    }
+    return { ok: true };
+  }
+}, async () => {
+  const servers = (await dapi('/status')).servers || [];
+  const on = servers.filter(s => s.running);
+  const last = Math.max(0, ...servers.map(s => s.lastRun || 0));
+  const errs = servers.filter(s => s.lastError);
+  const requests = servers.reduce((n, s) => n + ((s.today && s.today.requests) || 0), 0);
+  return {
+    paused: !on.length, lastBeat: last || null,
+    task: on.length ? on.map(s => `${(s.guild && s.guild.name) || s.name || s.id}: ${s.phase}`).join(' · ') : 'Paused',
+    runs: requests, errors: errs.length,
+    lastError: errs.length ? { at: last, message: errs.map(s => ((s.guild && s.guild.name) || s.id) + ': ' + s.lastError).join('; ').slice(0, 200) } : null,
+    sources: { 'discord (today)': requests },
+    details: servers.map(s => ({ name: (s.guild && s.guild.name) || s.name || s.id, running: !!s.running, messages: s.totals ? s.totals.messages : 0, photosSaved: s.media ? s.media.saved : 0, photosToGo: s.media ? s.media.pending : 0 })),
+  };
+});
+async function searchDiscord(name, since) {
+  const servers = ((await dapi('/status')).servers || []).filter(s => s.totals && s.totals.messages);
+  const out = [];
+  for (const s of servers) {
+    const u = new URL(`https://core.local/api/d/s/${s.id}/search`);
+    u.search = new URLSearchParams({ q: name, after: since, limit: '20', order: 'old' });
+    const r = await (await discordApi(new Request(u), env, u)).json().catch(() => ({}));
+    for (const m of r.results || []) if (!m.bot) out.push({ id: m.id, at: m.at, author: m.author, content: m.content, channel: m.channelName, server: (s.guild && s.guild.name) || s.id });
+  }
+  return out;
+}
+startResearch(DATA, { searchDiscord, readHoldings: () => holdings('') });
 const cron = () => discordScheduled(env).catch(e => console.error('safety check failed:', e));
 setTimeout(cron, 15e3);
 setInterval(cron, 30 * 60e3);
@@ -69,6 +121,15 @@ http.createServer(async (req, res) => {
       const h = await holdings(req.headers['x-tracked-robinhood']);
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       return res.end(JSON.stringify(h));
+    }
+    if (url.pathname === '/api/bots' || url.pathname.startsWith('/api/bots/') || url.pathname === '/api/research') {
+      if (!keyOk(req.headers['x-core-key'])) { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end('{"error":"Forbidden"}'); }
+      const send = (o, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(o)); };
+      if (url.pathname === '/api/research') return send(findings(url.searchParams.get('coin'), Math.min(200, +url.searchParams.get('limit') || 60)));
+      if (url.pathname === '/api/bots') return send({ at: Date.now(), server: status(), bots: await cards(), feed: read(null).slice(-60).reverse() });
+      const m = url.pathname.match(/^\/api\/bots\/([a-z-]+)\/(pause|resume)$/);
+      if (m && req.method === 'POST') { const r = await control(m[1], m[2]); return send(r, r.error ? 400 : 200); }
+      return send({ error: 'Unknown request' }, 404);
     }
     if (url.pathname.startsWith('/api/d/')) {
       if (!keyOk(req.headers['x-core-key'])) { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end('{"error":"Forbidden"}'); }

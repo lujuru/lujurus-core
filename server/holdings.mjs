@@ -9,6 +9,7 @@
 // counts when it has a real market and a real position (thresholds below), or when it is a known position.
 import fs from 'node:fs';
 import path from 'node:path';
+import { bot, post } from './bots.mjs';
 
 export const WALLETS = { evm: '0x2deB7EbfE21f0Cb396cc2c5BE6869aBf04F89D3a', sol: '7eEyuz895Dn7bKqRBk8vvE16qkc9JzErL9JCM3zE8LiY' };
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
@@ -44,8 +45,12 @@ const units = (hex, dec) => { const v = BigInt(hex && hex !== '0x' ? hex : '0x0'
 
 /* ---------- BNB token watcher ---------- */
 let stateFile = null, state = { bsc: [...KNOWN_BSC], lastBlock: 0 };
+let me = null;
 function save() { if (!stateFile) return; try { fs.writeFileSync(stateFile + '.tmp', JSON.stringify(state)); fs.renameSync(stateFile + '.tmp', stateFile); } catch (e) { console.error('holdings save failed:', e.message); } }
 async function watchBsc() {
+  if (me.paused) { me.beat('Paused · wallet reads for HQ still answer'); return; }
+  me.beat('Watching BNB blocks for new tokens');
+  me.use('bnb-node');
   try {
     const head = parseInt(await rpc(BSC_WATCH, 'eth_blockNumber', []), 16);
     const from = Math.max(head - 240, state.lastBlock + 1);
@@ -56,9 +61,11 @@ async function watchBsc() {
     state.lastBlock = head;
     if (added) console.log('holdings: new BNB token(s) seen', added);
     save();
-  } catch (e) { /* the next round covers it; a gap only matters for a token first received inside it */ }
+    me.done(added ? `Found ${added} new BNB token${added === 1 ? '' : 's'}` : 'Watching BNB blocks · up to date');
+  } catch (e) { me.fail(e, 'BNB watch missed a round; the next one covers it'); /* a gap only matters for a token first received inside it */ }
 }
 export function startHoldings(dataDir) {
+  me = bot('holdings', { name: 'Holdings watcher', does: 'Finds and prices every token in your wallets, and tells the other bots which coins you hold.' });
   stateFile = path.join(dataDir, 'holdings.json');
   try { const s = JSON.parse(fs.readFileSync(stateFile, 'utf8')); state = { ...state, ...s, bsc: [...new Set([...KNOWN_BSC, ...(s.bsc || [])])] }; } catch {}
   watchBsc();
@@ -166,7 +173,11 @@ export async function holdings(header = '') {
   if (cache && Date.now() - Date.parse(cache.at) < 30e3) return cache;
   if (!inflight) inflight = compute(tracked).then(r => {
     if (registryKey === key) cache = r;
+    me.use('wallet-reads');
+    post('holdings', 'holdings', { total: r.total, complete: r.complete, coins: r.hold.map(h => ({ id: h.id, name: h.name, chain: h.chain, address: h.address, value: h.value, mc: h.mc })) }, 'latest');
+    if (r.complete) me.done(`Read ${r.hold.length} positions worth $${Math.round(r.total).toLocaleString('en-US')}`);
+    else me.fail(r.failed.map(f => f.chain + ': ' + f.error).join('; ') || 'Market prices did not load', `Read ${r.hold.length} positions (some chains failed)`);
     return r;
-  }).finally(() => { if (registryKey === key) inflight = null; });
+  }).catch(e => { me.fail(e, 'Wallet read failed'); throw e; }).finally(() => { if (registryKey === key) inflight = null; });
   return inflight;
 }
