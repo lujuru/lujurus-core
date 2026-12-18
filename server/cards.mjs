@@ -169,17 +169,16 @@ export function tradeCard(side, p, e) {
   c.text('bold64', c.fit('bold64', p.symbol || '?', 470), 44, 132, C.ink);
   if (p.token) c.text('mono11', c.fit('mono11', (p.chain ? p.chain.toUpperCase() + '  ' : '') + 'CA ' + p.token, 520, 1), 44, 206, C.ink2, { spacing: 1 });
   if (side === 'buy') {
-    c.text('bold44', short(p.entry_mcap), W - 44, 140, C.ink, { align: 'right' });
-    c.text('sans16', 'entry market cap', W - 44, 196, C.ink3, { align: 'right' });
-    stat(c, 44, 236, 'Chain', (p.chain || '--').replace(/^\w/, x => x.toUpperCase())); stat(c, 230, 236, 'Liquidity', short(p.entry_liq)); stat(c, 416, 236, 'Setup', e.setup || '--'); stat(c, 602, 236, 'Score', e.score != null ? String(Math.round(e.score)) : '--');
+    c.text('bold44', money(e.usd), W - 44, 140, C.ink, { align: 'right' });
+    c.text('sans16', 'paper position', W - 44, 196, C.ink3, { align: 'right' });
+    stat(c, 44, 236, 'Entry cap', short(p.entry_mcap)); stat(c, 230, 236, 'Liquidity', short(p.entry_liq)); stat(c, 416, 236, 'Setup', e.setup || '--'); stat(c, 602, 236, 'Score', e.score != null ? String(Math.round(e.score)) : '--');
     rail(c, 60, 318, W - 120, { stopPct: e.s.stopLossPct, tpPct: e.s.tp1Pct, nowPct: 0 });
   } else {
     const ppct = side === 'partial' ? (e.fill / p.entry_price - 1) * 100 : (p.proceeds_usd / p.cost_usd - 1) * 100;
-    const big = pct(ppct);
-    const mult = side === 'partial' ? e.fill / p.entry_price : p.proceeds_usd / p.cost_usd;
+    const big = side === 'partial' ? '+' + money(e.usd) : signed(e.pnl);
     c.text('bold64', big, W - 44, 126, wc, { align: 'right' });
-    c.text('bold22', (isFinite(mult) ? mult.toFixed(2) + 'x' : '') + (side === 'partial' ? ' · part sold' : ''), W - 44, 202, wc, { align: 'right' });
-    stat(c, 44, 236, 'Entry cap', short(p.entry_mcap)); stat(c, 230, 236, side === 'partial' ? 'Sold' : 'Exit cap', side === 'partial' ? Math.round(e.fraction * 100) + '%' : short(p.last_mcap));
+    c.text('bold22', side === 'partial' ? 'back · price ' + pct(ppct) : pct(ppct), W - 44, 202, wc, { align: 'right' });
+    stat(c, 44, 236, 'In', money(p.cost_usd)); stat(c, 230, 236, side === 'partial' ? 'Sold' : 'Out', side === 'partial' ? Math.round(e.fraction * 100) + '%' : money(p.proceeds_usd));
     stat(c, 416, 236, 'Held', dur((e.at || Date.now()) - p.opened_at)); stat(c, 602, 236, 'Exit', e.reasonText || '--', side === 'partial' ? C.up : C.ink);
     rail(c, 60, 318, W - 120, { stopPct: e.s.stopLossPct, tpPct: e.s.tp1Pct, nowPct: ppct });
   }
@@ -193,13 +192,11 @@ export function dailyCard({ at, lanes, series, title = 'Daily P&L', note, span =
   const main = lanes.find(l => l.id === 'main') || lanes[0];
   const today = lanes.filter(l => l.id !== 'random').reduce((a, l) => a + l.today, 0);
   c.text('mono13', title.toUpperCase(), 44, 96, C.ink3, { spacing: 2 });
-  // Public card: percentages only. No balances or dollar amounts that could be tied back to anyone.
-  const base = lanes.filter(l => l.id !== 'random').reduce((a, l) => a + l.start, 0) || 1, todayPct = today / base * 100;
-  c.text('bold64', pct(todayPct, 2), 44, 118, today >= 0 ? C.up : C.down);
+  c.text('bold64', signed(today), 44, 118, today >= 0 ? C.up : C.down);
   c.text('sans16', span + ' across Main, Early and Momentum' + (note ? ' · ' + note : ''), 44, 196, C.ink2, { max: 430 });
   // Main lane equity chart, right side
   const cx = 500, cy = 96, cw = 356, ch = 120;
-  c.text('mono11', 'MAIN LANE · ' + pct((main.equity / main.start - 1) * 100), cx, cy, C.ink3, { spacing: 1.4 });
+  c.text('mono11', 'MAIN LANE · ' + money(main.equity), cx, cy, C.ink3, { spacing: 1.4 });
   if (series && series.length > 1) {
     const vs = series.map(p => p[1]), lo = Math.min(...vs, main.start), hi = Math.max(...vs, main.start), span = hi - lo || 1;
     const t0 = series[0][0], t1 = series[series.length - 1][0];
@@ -212,16 +209,14 @@ export function dailyCard({ at, lanes, series, title = 'Daily P&L', note, span =
   // lane table
   const y0 = 252, cols = [44, 250, 420, 590, 720];
   c.rect(44, y0 - 10, W - 88, 1, 0, C.line);
-  ['Lane', 'Return', span === 'today' ? 'Today' : 'Open now', 'Trades', 'Win rate'].forEach((h, i) => c.text('mono11', h.toUpperCase(), i ? cols[i] + 120 : cols[i], y0, C.ink3, { spacing: 1.4, align: i ? 'right' : 'left' }));
+  ['Lane', 'Balance', span === 'today' ? 'Today' : 'P&L', 'Trades', 'Win rate'].forEach((h, i) => c.text('mono11', h.toUpperCase(), i ? cols[i] + 120 : cols[i], y0, C.ink3, { spacing: 1.4, align: i ? 'right' : 'left' }));
   lanes.forEach((l, k) => {
     const y = y0 + 30 + k * 46;
     c.rect(44, y - 12, W - 88, 1, 0, C.line);
     c.circle(52, y + 12, 5, C.lane[l.id] || C.ink3);
     c.text('bold22', l.name, 66, y, C.ink);
-    const ret = (l.equity / l.start - 1) * 100;
-    c.text('sans20', pct(ret), cols[1] + 120, y + 2, ret > 0 ? C.up : ret < 0 ? C.down : C.ink, { align: 'right' });
-    if (span !== 'today') c.text('sans20', String(l.open || 0), cols[2] + 120, y + 2, C.ink, { align: 'right' });
-    else c.text('sans20', pct(l.today / l.start * 100), cols[2] + 120, y + 2, l.today > 0 ? C.up : l.today < 0 ? C.down : C.ink2, { align: 'right' });
+    c.text('sans20', money(l.equity), cols[1] + 120, y + 2, C.ink, { align: 'right' });
+    c.text('sans20', signed(l.today), cols[2] + 120, y + 2, l.today > 0 ? C.up : l.today < 0 ? C.down : C.ink2, { align: 'right' });
     c.text('sans20', String(l.trades), cols[3] + 120, y + 2, C.ink, { align: 'right' });
     c.text('sans20', l.winRate == null ? '--' : Math.round(l.winRate * 100) + '%', cols[4] + 120, y + 2, C.ink, { align: 'right' });
   });
