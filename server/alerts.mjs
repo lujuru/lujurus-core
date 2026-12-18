@@ -87,15 +87,16 @@ export function tradeJob(kind, posId, at = Date.now()) {
 }
 function short(n) { n = +n || 0; return n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : n.toFixed(0); }
 
-export function dailyJob(title = 'Daily P&L') {
+// allTime: the whole run so far (balance change, open positions included) instead of today's closed trades.
+export function dailyJob(title = 'Daily P&L', allTime = false) {
   return async () => {
-    const s = settings(), since = etDayStart();
+    const s = settings(), since = allTime ? 0 : etDayStart();
     const lanes = Object.entries(LANES).filter(([id]) => s.lanes[id]).map(([id, l]) => {
       const a = lane(id, s), st = laneStats(id, since);
-      return { id, name: l.name, equity: a.equity, start: a.start, today: st.pnl, trades: st.trades, winRate: st.winRate, open: a.open };
+      return { id, name: l.name, equity: a.equity, start: a.start, today: allTime ? a.equity - a.start : st.pnl, trades: st.trades, winRate: st.winRate, open: a.open };
     });
     const series = db.prepare("SELECT at, equity FROM equity WHERE lane = 'main' AND at >= ? ORDER BY at").all(since).map(r => [r.at, r.equity]);
-    const png = dailyCard({ at: Date.now(), lanes, series, title });
+    const png = dailyCard({ at: Date.now(), lanes, series, title, span: allTime ? 'so far' : 'today' });
     const main = lanes.find(l => l.id === 'main') || lanes[0] || { today: 0, equity: 0 };
     return { msg: { embed: { color: (main.today || 0) >= 0 ? 0x027756 : 0xbd3549 } }, png, filename: 'daily-pnl.png' };
   };
@@ -119,6 +120,9 @@ export function startAlerts() {
   token = process.env.DISCORD_TOKEN || null;
   me = bot('alerts', { name: 'Alerts', does: 'Posts paper-trade picture cards (coin, contract address, P&L) to your Discord channel.' });
   // Start from now: never flood the channel with old trades.
+  // One card by itself after this update, so John can see alerts reach Discord without pressing anything.
+  // It shows the real results so far. Sent once; a later restart does not repeat it.
+  if (token && !kv.get('alert-hello-1', false)) { kv.set('alert-hello-1', true); setTimeout(() => enqueue(dailyJob('Paper desk results so far', true)), 45e3).unref(); }
   if (kv.get('alert-last', null) == null) kv.set('alert-last', db.prepare('SELECT COALESCE(MAX(id),0) m FROM events').get().m);
   setInterval(() => {
     const a = alertSettings();

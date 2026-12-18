@@ -187,13 +187,13 @@ export function tradeCard(side, p, e) {
 }
 
 // lanes: [{ id, name, equity, start, today, trades, winRate, open }], series: [[t, equity]] for Main, totals
-export function dailyCard({ at, lanes, series, title = 'Daily P&L', note }) {
+export function dailyCard({ at, lanes, series, title = 'Daily P&L', note, span = 'today' }) {
   const W = 900, H = 560, c = frame(W, H, null, at, 'Paper desk');
   const main = lanes.find(l => l.id === 'main') || lanes[0];
   const today = lanes.filter(l => l.id !== 'random').reduce((a, l) => a + l.today, 0);
   c.text('mono13', title.toUpperCase(), 44, 96, C.ink3, { spacing: 2 });
   c.text('bold64', signed(today), 44, 118, today >= 0 ? C.up : C.down);
-  c.text('sans16', 'today across Main, Early and Momentum' + (note ? ' · ' + note : ''), 44, 196, C.ink2, { max: 430 });
+  c.text('sans16', span + ' across Main, Early and Momentum' + (note ? ' · ' + note : ''), 44, 196, C.ink2, { max: 430 });
   // Main lane equity chart, right side
   const cx = 500, cy = 96, cw = 356, ch = 120;
   c.text('mono11', 'MAIN LANE · ' + money(main.equity), cx, cy, C.ink3, { spacing: 1.4 });
@@ -209,7 +209,7 @@ export function dailyCard({ at, lanes, series, title = 'Daily P&L', note }) {
   // lane table
   const y0 = 252, cols = [44, 250, 420, 590, 720];
   c.rect(44, y0 - 10, W - 88, 1, 0, C.line);
-  ['Lane', 'Balance', 'Today', 'Trades', 'Win rate'].forEach((h, i) => c.text('mono11', h.toUpperCase(), i ? cols[i] + 120 : cols[i], y0, C.ink3, { spacing: 1.4, align: i ? 'right' : 'left' }));
+  ['Lane', 'Balance', span === 'today' ? 'Today' : 'P&L', 'Trades', 'Win rate'].forEach((h, i) => c.text('mono11', h.toUpperCase(), i ? cols[i] + 120 : cols[i], y0, C.ink3, { spacing: 1.4, align: i ? 'right' : 'left' }));
   lanes.forEach((l, k) => {
     const y = y0 + 30 + k * 46;
     c.rect(44, y - 12, W - 88, 1, 0, C.line);
