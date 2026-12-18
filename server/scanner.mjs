@@ -101,7 +101,16 @@ function snapshot(p, f) {
   };
 }
 
+let busy = false;
 async function round() {
+  if (busy) return;
+  busy = true;
+  try { await cycle(); }
+  catch (e) { me.fail(e, 'Round failed; retrying next cycle'); }
+  finally { busy = false; }
+}
+
+async function cycle() {
   if (me.paused || !running()) { me.beat(me.paused ? 'Paused' : 'Desk stopped'); return; }
   const s = settings();
   try {
@@ -138,7 +147,7 @@ async function round() {
         const snap = snapshot(p, prev);
         if (snap.price == null) continue;
         const samples = r.samples ? JSON.parse(r.samples) : [];
-        samples.push([now, snap.price, Math.round(snap.liq || 0)]);
+        samples.push([Date.now(), snap.price, Math.round(snap.liq || 0)]);
         while (samples.length > SAMPLES) samples.shift();
         db.prepare('UPDATE candidates SET pair = ?, symbol = ?, name = ?, data = ?, samples = ? WHERE key = ?')
           .run(r.pair || p.pairAddress, p.baseToken.symbol || '', p.baseToken.name || '', JSON.stringify(snap), JSON.stringify(samples), r.key);

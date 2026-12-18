@@ -8,7 +8,7 @@
 // A missing price never triggers a sell (an outage is not a crash); only after 6 hours without data does it close
 // at the last known price. Also saves each lane's equity every 5 minutes for the charts.
 import { bot } from './bots.mjs';
-import { db, settings, pairs, kv, lane, LANES } from './desk.mjs';
+import { db, settings, pairs, matchesPool, kv, lane, LANES } from './desk.mjs';
 
 const ROUND = 20e3, SNAP = 5 * 60e3, LOST = 6 * 3600e3;
 let me = null, busy = false;
@@ -36,17 +36,18 @@ async function round() {
     for (const p of open) (byChain[p.chain] = byChain[p.chain] || []).push(p);
     for (const [chain, ps] of Object.entries(byChain)) {
       let got = new Map();
-      try { got = await pairs(chain, [...new Set(ps.map(p => p.token))], me, Object.fromEntries(ps.map(p => [p.token, p.pair]))); } catch (e) { me.fail(e, 'Prices did not come back; positions held'); }
+      try { got = await pairs(chain, [...new Set(ps.map(p => p.token))], me, Object.fromEntries(ps.map(p => [p.token, p.pair]))); } catch (e) { me.fail(e, 'Prices did not come back; positions held'); continue; }
       for (const p of ps) {
-        const d = got.get(p.token), price = d && +d.priceUsd, liq = d && d.liquidity && d.liquidity.usd;
+        if (!db.prepare("SELECT 1 FROM positions WHERE id = ? AND status = 'open' AND remaining = ?").get(p.id, p.remaining)) continue;
+        const d = matchesPool(p, got.get(p.token)) ? got.get(p.token) : null, price = d && +d.priceUsd, liq = d && d.liquidity && d.liquidity.usd;
         if (!price) { if (now - (p.last_seen || p.opened_at) > LOST) exit(p, 'DATA_LOST'); continue; }
         const peak = Math.max(p.peak_price || 0, price);
         const mcap = d.marketCap || d.fdv || null;
         let stop = p.stop_price;
         if (p.tp1_done && !me.paused) stop = Math.max(stop, peak * (1 - s.trailPct / 100));
-        db.prepare('UPDATE positions SET last_price = ?, last_liq = ?, last_mcap = ?, last_seen = ?, peak_price = ?, stop_price = ? WHERE id = ?').run(price, liq || p.last_liq, mcap, now, peak, stop, p.id);
+        db.prepare('UPDATE positions SET last_price = ?, last_liq = ?, last_mcap = ?, last_seen = ?, peak_price = ?, stop_price = ? WHERE id = ?').run(price, liq ?? p.last_liq, mcap, now, peak, stop, p.id);
         const age = now - p.opened_at;
-        if (liq && p.entry_liq && liq < p.entry_liq * 0.6) exit(p, 'LIQUIDITY_PULLED');
+        if (liq != null && p.entry_liq && liq < p.entry_liq * 0.6) exit(p, 'LIQUIDITY_PULLED');
         else if (price <= stop) exit(p, p.tp1_done ? (stop > p.entry_price * 1.03 ? 'TRAILING_STOP' : 'BREAKEVEN_STOP') : 'STOP_LOSS');
         else if (!p.tp1_done && price >= p.entry_price * (1 + s.tp1Pct / 100)) exit(p, 'TAKE_PROFIT', s.tp1SellPct / 100);
         else if (!p.tp1_done && age > s.timeStopMin * 60e3 && price < p.entry_price * 1.1) exit(p, 'TIME_STOP');

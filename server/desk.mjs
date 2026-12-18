@@ -23,19 +23,19 @@ export const DEFAULTS = {
   minLiquidity: 8000, minMcap: 10000, maxMcap: 8000000, minAgeMin: 15, maxAgeHours: 96,
   maxRunPct: 140,            // how far above its 60-minute low a coin may already be
   stopLossPct: 15, tp1Pct: 35, tp1SellPct: 50, trailPct: 20, timeStopMin: 60, maxHoldHours: 24,
-  minScore: 62, requireChart: true, requireSafety: true, cooldownHours: 12, dailyLossPct: 12,
+  adaptiveSizing: true, minScore: 62, requireChart: true, requireSafety: true, cooldownHours: 12, dailyLossPct: 12,
   feePct: 1, slipPct: 0.5, learning: true, benchLosers: true,
   lanes: { main: true, early: true, momentum: true, random: true },
 };
 // What each setting may be. Anything else sent to the desk is ignored.
 const RULES = {
-  startBalance: [100, 1e6], positionPct: [0.5, 25], maxPositionUsd: [5, 1e5], maxOpen: [1, 20],
+  startBalance: [100, 1e6], positionPct: [0.5, 25], maxPositionUsd: [1, 250], maxOpen: [1, 20],
   minLiquidity: [1000, 1e7], minMcap: [1000, 1e9], maxMcap: [1e4, 1e11], minAgeMin: [0, 1440], maxAgeHours: [1, 24 * 90],
   maxRunPct: [10, 2000], stopLossPct: [3, 60], tp1Pct: [5, 500], tp1SellPct: [10, 100], trailPct: [3, 60],
   timeStopMin: [10, 1440], maxHoldHours: [1, 168], minScore: [30, 95], cooldownHours: [0, 168], dailyLossPct: [2, 100],
   feePct: [0, 5], slipPct: [0, 5],
 };
-const BOOLS = ['requireChart', 'requireSafety', 'learning', 'benchLosers'];
+const BOOLS = ['adaptiveSizing', 'requireChart', 'requireSafety', 'learning', 'benchLosers'];
 // The lanes. Each judges the Analyst's work its own way; Risk applies the same limits to all.
 export const LANES = {
   main: { name: 'Main', does: 'Buys what the Analyst calls BUY: a setup, a clean safety check and a score over your minimum.' },
@@ -45,7 +45,7 @@ export const LANES = {
 };
 export const CHAINS = { solana: { gecko: 'solana', label: 'Solana' }, bsc: { gecko: 'bsc', label: 'BNB Chain', hp: 56 }, base: { gecko: 'base', label: 'Base', hp: 8453 }, robinhood: { gecko: 'robinhood', label: 'Robinhood Chain' } };
 // The settings that change how it trades; a change gives a new strategy version so results stay comparable.
-const STRATEGY = ['positionPct', 'maxPositionUsd', 'maxOpen', 'minLiquidity', 'minMcap', 'maxMcap', 'minAgeMin', 'maxAgeHours', 'maxRunPct',
+const STRATEGY = ['adaptiveSizing', 'feePct', 'slipPct', 'positionPct', 'maxPositionUsd', 'maxOpen', 'minLiquidity', 'minMcap', 'maxMcap', 'minAgeMin', 'maxAgeHours', 'maxRunPct',
   'stopLossPct', 'tp1Pct', 'tp1SellPct', 'trailPct', 'timeStopMin', 'maxHoldHours', 'minScore', 'requireChart', 'requireSafety', 'chains', 'learning', 'benchLosers'];
 
 export let db = null;
@@ -67,6 +67,7 @@ export function openDesk(dataDir) {
       opened_at INTEGER, entry_price REAL, entry_mcap REAL, entry_liq REAL, size_usd REAL, qty REAL, remaining REAL, cost_usd REAL,
       peak_price REAL, stop_price REAL, tp1_done INTEGER DEFAULT 0, last_price REAL, last_mcap REAL, last_liq REAL, last_seen INTEGER,
       status TEXT DEFAULT 'open', closed_at INTEGER, exit_reason TEXT, proceeds_usd REAL DEFAULT 0, pnl_usd REAL, decision_id INTEGER, version TEXT, setup TEXT, score REAL);
+    CREATE INDEX IF NOT EXISTS p_sizing ON positions (lane, version, status, closed_at);
     CREATE INDEX IF NOT EXISTS p_status ON positions (status, lane);
     CREATE TABLE IF NOT EXISTS fills (id INTEGER PRIMARY KEY AUTOINCREMENT, position_id INTEGER, at INTEGER, side TEXT, quote_price REAL, fill_price REAL,
       qty REAL, usd REAL, fee_usd REAL, impact_pct REAL, reason TEXT);
@@ -75,6 +76,7 @@ export function openDesk(dataDir) {
     CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, lane TEXT, side TEXT, decision_id INTEGER, position_id INTEGER,
       chain TEXT, token TEXT, pair TEXT, symbol TEXT, name TEXT, usd REAL, fraction REAL, reason TEXT, status TEXT DEFAULT 'pending', note TEXT, tries INTEGER DEFAULT 0, done_at INTEGER);
     CREATE INDEX IF NOT EXISTS o_status ON orders (status);
+    CREATE INDEX IF NOT EXISTS o_position ON orders (position_id, side);
     CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, bot TEXT, kind TEXT, text TEXT, ref TEXT);`);
   return db;
 }
@@ -84,7 +86,11 @@ export const kv = {
   set(k, v) { db.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(k, JSON.stringify(v)); },
 };
 
-export function settings() { return { ...DEFAULTS, ...kv.get('settings', {}) }; }
+export function settings() {
+  const s = { ...DEFAULTS, ...kv.get('settings', {}) };
+  s.maxPositionUsd = Math.min(250, s.maxPositionUsd);
+  return s;
+}
 export function saveSettings(input) {
   const cur = settings(), out = { ...cur }, changed = [];
   for (const [k, [lo, hi]] of Object.entries(RULES)) {
@@ -140,7 +146,17 @@ export function canUse(source) {
 export const TZ = 'America/New_York';
 const ETF = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 export function etParts(t = Date.now()) { const o = {}; for (const p of ETF.formatToParts(new Date(t))) o[p.type] = +p.value; return { y: o.year, m: o.month, d: o.day, h: o.hour % 24, mi: o.minute }; }
-export function etDayStart(t = Date.now()) { const p = etParts(t), off = Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi) - Math.floor(t / 60e3) * 60e3; return Date.UTC(p.y, p.m - 1, p.d) - off; }
+export function etDayStart(t = Date.now()) {
+  // Midnight can have a different offset from the current hour on DST change days.
+  const p = etParts(t);
+  const midnight = Date.UTC(p.y, p.m - 1, p.d);
+  let guess = midnight + 5 * 3600e3;
+  for (let i = 0; i < 2; i++) {
+    const local = etParts(guess);
+    guess += midnight - Date.UTC(local.y, local.m - 1, local.d, local.h, local.mi);
+  }
+  return guess;
+}
 export const etDay = (t = Date.now()) => { const p = etParts(t); return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`; };
 export const etStamp = t => new Date(t).toLocaleString('en-US', { timeZone: TZ, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' ET';
 const day = () => etDay();
@@ -183,7 +199,7 @@ async function getOnce(url, source, me, { as = 'json', ms = 12000, headers = {} 
   if (me) me.use(source);
   try {
     const r = await fetch(url, { headers: { 'User-Agent': UA, Accept: as === 'json' ? 'application/json' : '*/*', ...headers }, signal: AbortSignal.timeout(ms) });
-    if (r.status === 429 || r.status === 403) { cool[source] = Date.now() + (r.status === 403 ? 30 * 60e3 : 120e3); const e = new Error(`${source} refused (${r.status}); resting ${r.status === 403 ? '30 min' : '2 min'}`); e.refused = true; mark(source, false, e.message); throw e; }
+    if (r.status === 429 || r.status === 403) { cool[source] = Date.now() + (r.status === 403 ? 30 * 60e3 : 120e3); const e = new Error(`${source} refused (${r.status}); resting ${r.status === 403 ? '30 min' : '2 min'}`); e.refused = true; throw e; }
     if (!r.ok) throw new Error(`${source} answered ${r.status}`);
     const out = as === 'json' ? await r.json() : await r.text();
     mark(source, true);
@@ -191,17 +207,27 @@ async function getOnce(url, source, me, { as = 'json', ms = 12000, headers = {} 
   } catch (e) { mark(source, false, e.message); throw e; }
 }
 
+// Historical extremes without independent confirmation stay in SQLite for review.
+// This is a quality screen for statistics only, never a trading rule.
+export const REVIEWABLE = '(peak_4h IS NULL OR peak_4h < 1000) AND (trough_4h IS NULL OR trough_4h > 0.001) AND COALESCE(misses,0) < 30';
+export const sameAddress = (chain, a, b) => chain === 'solana' ? a === b : a?.toLowerCase() === b?.toLowerCase();
+export const matchesPool = (row, quote) => !!quote && (!row.pair || sameAddress(row.chain, row.pair, quote.pairAddress));
+
 // Current pair data for many tokens on one chain (30 per request). Picks each token's deepest pool, or the given pair.
 export async function pairs(chain, tokens, me, want = {}) {
   const out = new Map();
+  const same = (a, b) => sameAddress(chain, a, b);
   for (let i = 0; i < tokens.length; i += 30) {
     const batch = tokens.slice(i, i + 30);
     const list = await get(`https://api.dexscreener.com/tokens/v1/${chain}/${batch.join(',')}`, 'dex', me);
-    for (const p of Array.isArray(list) ? list : []) {
+    if (!Array.isArray(list)) throw new Error('Invalid pair response');
+    for (const p of list) {
+      if (!p || (p.chainId && p.chainId !== chain) || !p.pairAddress ||
+          !Number.isFinite(+p.priceUsd) || +p.priceUsd <= 0) continue;
       const t = p.baseToken && p.baseToken.address; if (!t) continue;
-      const key = batch.find(x => x.toLowerCase() === t.toLowerCase()); if (!key) continue;
+      const key = batch.find(x => same(x, t)); if (!key) continue;
       const prev = out.get(key), pin = want[key];
-      if (pin) { if (p.pairAddress === pin) out.set(key, p); else if (!prev) out.set(key, p); continue; }
+      if (pin) { if (same(p.pairAddress, pin)) out.set(key, p); continue; }
       if (!prev || (p.liquidity?.usd || 0) > (prev.liquidity?.usd || 0)) out.set(key, p);
     }
   }
@@ -283,5 +309,5 @@ export function laneStats(laneId, since = 0) {
     avgHoldMin: rows.length ? rows.reduce((a, r) => a + (r.closed_at - r.opened_at), 0) / rows.length / 60e3 : null, reasons, maxDrawdown: dd,
   };
 }
-export const num = x => { const n = Number(x); return Number.isFinite(n) ? n : null; };
+export const num = x => { if (x == null || x === "") return null; const n = Number(x); return Number.isFinite(n) ? n : null; };
 export const usd = n => n == null ? '--' : (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: Math.abs(n) < 10 ? 2 : 0 });

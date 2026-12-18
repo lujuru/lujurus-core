@@ -5,6 +5,7 @@ import { bot, cards } from './bots.mjs';
 import { db, kv, openDesk, settings, saveSettings, version, running, log, events, lane, laneStats, LANES, CHAINS, DEFAULTS, health, buckets, etDayStart } from './desk.mjs';
 import { startScanner } from './scanner.mjs';
 import { startAnalyst } from './analyst.mjs';
+import { history, MIN_LANE, MIN_GROUP } from './sizing.mjs';
 import { startRisk } from './risk.mjs';
 import { startExecutor, reasonText } from './executor.mjs';
 import { startManager, closeByYou } from './manager.mjs';
@@ -33,6 +34,24 @@ function positionOut(p) {
   return { ...p, value, pnl, pnlPct: p.cost_usd ? pnl / p.cost_usd * 100 : null, move: p.last_price ? (p.last_price / p.entry_price - 1) * 100 : null, exitText: p.exit_reason ? reasonText(p.exit_reason) : null };
 }
 
+export function orderFlow(since) {
+  const fills = db.prepare(`SELECT COUNT(*) fills, COUNT(CASE WHEN side='buy' THEN 1 END) buys,
+    COUNT(CASE WHEN side='sell' THEN 1 END) sells FROM fills WHERE at >= ?`).get(since);
+  const orders = db.prepare(`SELECT COUNT(*) orders, COUNT(CASE WHEN side='buy' THEN 1 END) buyOrders
+    FROM orders WHERE at >= ?`).get(since);
+  const reasons = db.prepare(`SELECT COALESCE(note,status) reason, COUNT(*) n FROM orders
+    WHERE at >= ? AND side='buy' AND status IN ('cancelled','failed') GROUP BY COALESCE(note,status) ORDER BY n DESC LIMIT 4`).all(since);
+  const blocked = new Map();
+  for (const row of db.prepare('SELECT lanes FROM decisions WHERE at >= ? AND lanes IS NOT NULL').all(since)) {
+    for (const note of Object.values(parse(row.lanes, {}) || {})) {
+      if (typeof note !== 'string' || !note.startsWith('refused: ')) continue;
+      const reason = note.slice(9).replace(/^sold this coin .*/, 'cooldown').replace(/^only .*/, 'cash reserved or insufficient').replace(/^.* open and .* pending .*/, 'position limit');
+      blocked.set(reason, (blocked.get(reason) || 0) + 1);
+    }
+  }
+  return { ...fills, ...orders, reasons, blocked: [...blocked].map(([reason,n]) => ({ reason,n })).sort((a,b) => b.n-a.n).slice(0,4) };
+}
+
 async function overview() {
   const s = settings(), since = startOfDay();
   const lanes = Object.entries(LANES).map(([id, l]) => {
@@ -55,8 +74,9 @@ async function overview() {
     // What each bot handed to the next one today: drawn as the pipeline in HQ.
     flow: {
       pool, analysed: counts.reduce((a, c) => a + c.n, 0), buySignals: (counts.find(c => c.verdict === 'BUY') || {}).n || 0,
-      orders: db.prepare('SELECT COUNT(*) n FROM orders WHERE at >= ?').get(since).n,
-      fills: db.prepare('SELECT COUNT(*) n FROM fills WHERE at >= ?').get(since).n,
+      ...orderFlow(since),
+      sizing: { active: s.learning && s.adaptiveSizing, minLane: MIN_LANE, minGroup: MIN_GROUP, cap: s.maxPositionUsd,
+        counts: Object.fromEntries(lanes.filter(l => l.enabled && l.id !== 'random').map(l => [l.name,history(l.id,s,Date.now()).length])) },
       open: open.length, closedToday: db.prepare("SELECT COUNT(*) n FROM positions WHERE status = 'closed' AND closed_at >= ?").get(since).n,
       learned: b.samples || 0, alertsSent: kv.get('alert-sent', null),
     },
@@ -87,6 +107,7 @@ function reset(what) {
   for (const id of ids) {
     const pids = db.prepare('SELECT id FROM positions WHERE lane = ?').all(id).map(r => r.id);
     for (const pid of pids) db.prepare('DELETE FROM fills WHERE position_id = ?').run(pid);
+    kv.set('daystop-' + id, null);
     db.prepare('DELETE FROM positions WHERE lane = ?').run(id);
     db.prepare('DELETE FROM orders WHERE lane = ?').run(id);
     db.prepare('DELETE FROM equity WHERE lane = ?').run(id);
@@ -155,7 +176,7 @@ export async function traderApi(method, pathname, query, body) {
       if (a === 'start' || a === 'stop') { kv.set('running', a === 'start'); log('bridge', a, a === 'start' ? 'Desk started by you.' : 'Desk stopped by you. Open positions are still protected by their exits.'); return [200, { ok: true, running: a === 'start' }]; }
       if (a === 'close') return closeByYou(+body.id) ? [200, { ok: true }] : [400, { error: 'That position is not open' }];
       if (a === 'reset') { if (db.prepare("SELECT 1 FROM orders WHERE status = 'pending'").get()) return [409, { error: 'Orders are filling right now. Try again in a few seconds.' }]; const r = reset(body.lane || 'all'); return [r.error ? 400 : 200, r]; }
-      if (a === 'forget') { db.exec('DELETE FROM decisions WHERE taken = 0'); db.prepare("UPDATE decisions SET label = NULL, done = 1 WHERE taken = 1").run(); kv.set('brain', {}); relearn(); log('bridge', 'forget', 'The Brain forgot everything it learned, by your request. It starts learning again from new coins.'); return [200, { ok: true }]; }
+      if (a === 'forget') { kv.set('sizing-since', Date.now()); db.exec('DELETE FROM decisions WHERE taken = 0'); db.prepare("UPDATE decisions SET label = NULL, done = 1 WHERE taken = 1").run(); kv.set('brain', {}); relearn(); log('bridge', 'forget', 'The Brain forgot everything it learned, by your request. It starts learning again from new coins.'); return [200, { ok: true }]; }
       return [400, { error: 'Unknown action' }];
     }
     return [404, { error: 'Unknown request' }];

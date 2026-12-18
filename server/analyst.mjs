@@ -34,7 +34,7 @@ export function startAnalyst({ searchDiscord } = {}) {
 /* ---------- chart math ---------- */
 const ema = (xs, n) => { const k = 2 / (n + 1); let e = xs[0]; for (const x of xs) e = x * k + e * (1 - k); return e; };
 async function candles(chain, pair) {
-  return cached('c:' + pair, 150e3, async () => {
+  return cached('c:' + chain + ':' + pair, 150e3, async () => {
     const j = await get(`https://api.geckoterminal.com/api/v2/networks/${CHAINS[chain].gecko}/pools/${pair}/ohlcv/minute?aggregate=1&limit=90&currency=usd`, 'gecko', me);
     const list = (j.data && j.data.attributes && j.data.attributes.ohlcv_list) || [];
     return list.map(c => ({ t: c[0] * 1000, o: +c[1], h: +c[2], l: +c[3], c: +c[4], v: +c[5] })).sort((a, b) => a.t - b.t);
@@ -180,6 +180,13 @@ async function news(name) {
 }
 
 /* ---------- one coin, start to finish ---------- */
+export function freshSample(samples, now = Date.now()) {
+  try {
+    const last = JSON.parse(samples).at(-1);
+    return !!last && Number.isFinite(last[0]) && now >= last[0] && now - last[0] <= 180000 && Number.isFinite(last[1]) && last[1] > 0;
+  } catch { return false; }
+}
+
 async function think(row, s, brain) {
   const d = JSON.parse(row.data || '{}');
   const samples = JSON.parse(row.samples || '[]');
@@ -212,7 +219,7 @@ async function think(row, s, brain) {
   // 3 Chart
   let chart = null;
   if (row.pair) {
-    try { const cs = await candles(row.chain, row.pair); if (cs.length >= 20) { chart = chartRead(cs, price, s); f.chart = true; } } catch (e) { /* falls back below */ }
+    try { const cs = await candles(row.chain, row.pair); if (cs.length >= 20 && cs.at(-1).t >= Date.now() - 5 * 60e3 && cs.at(-1).t <= Date.now() && cs.every(c => [c.o,c.h,c.l,c.c].every(v => Number.isFinite(v) && v > 0))) { chart = chartRead(cs, price, s); f.chart = true; } } catch (e) { /* falls back below */ }
   }
   if (!chart && samples.length >= 20 && samples[samples.length - 1][0] - samples[0][0] > 25 * 60e3) {
     chart = chartRead(samples.map(([t, p]) => ({ t, o: p, h: p, l: p, c: p, v: 0 })), price, s);
@@ -297,23 +304,34 @@ async function think(row, s, brain) {
   return { verdict, score: total, base, adj, reason, steps, features: f, price };
 }
 
+let busy = false;
 async function round() {
+  if (busy) return;
+  busy = true;
+  try { await cycle(); }
+  catch (e) { me.fail(e, 'Round failed; retrying next cycle'); }
+  finally { busy = false; }
+}
+
+async function cycle() {
   if (me.paused || !running()) { me.beat(me.paused ? 'Paused' : 'Desk stopped'); return; }
   const s = settings(), now = Date.now(), v = version(s);
   const brain = kv.get('brain', null);
   // Due coins: never checked first, then attention (trending/boosted), then oldest check.
   const rows = db.prepare('SELECT * FROM candidates WHERE data IS NOT NULL AND samples IS NOT NULL').all()
-    .filter(r => s.chains.includes(r.chain))
+    .filter(r => s.chains.includes(r.chain) && freshSample(r.samples, now))
     .filter(r => { const wait = r.verdict === 'BASICS' ? RECHECK.BASICS : RECHECK[r.verdict] || 0; return now - (r.checked_at || 0) >= wait; })
     .sort((a, b) => (a.checked_at ? 1 : 0) - (b.checked_at ? 1 : 0) || (JSON.parse(b.data).trending ? 1 : 0) - (JSON.parse(a.data).trending ? 1 : 0) || a.checked_at - b.checked_at)
     .slice(0, PER_ROUND);
   if (!rows.length) { me.done('Nothing due; waiting for the Scanner'); return; }
   let buys = 0, n = 0;
   for (const r of rows) {
-    if (me.paused) break;
+    if (me.paused || !running()) break;
     me.beat(`Thinking about ${r.symbol || r.token.slice(0, 6)}`);
     let out;
     try { out = await think(r, s, brain); } catch (e) { me.fail(e, `Could not finish ${r.symbol}`); db.prepare('UPDATE candidates SET checked_at = ? WHERE key = ?').run(now, r.key); continue; }
+    if (me.paused || !running() || version() !== v) break;
+    if (!freshSample(r.samples)) continue;
     n++;
     const tag = out.basics ? 'BASICS' : out.verdict;
     db.prepare('UPDATE candidates SET checked_at = ?, score = ?, verdict = ?, note = ? WHERE key = ?').run(Date.now(), out.score, tag, out.reason, r.key);

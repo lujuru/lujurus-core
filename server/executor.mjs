@@ -3,7 +3,8 @@
 // fee, the price impact your order size would have on that pool's liquidity, and a little slippage.
 // Paper only: it records numbers in the desk database. There is no wallet or real order code.
 import { bot, post } from './bots.mjs';
-import { db, settings, running, log, pairs, fillBuy, fillSell, usd } from './desk.mjs';
+import { check } from './risk.mjs';
+import { db, settings, running, log, pairs, matchesPool, version, fillBuy, fillSell, usd } from './desk.mjs';
 
 const ROUND = 5e3;
 let me = null, busy = false;
@@ -17,10 +18,9 @@ async function round() {
   if (busy) return;
   // Sells always run, even when the desk is stopped, so a stop never leaves an exit unfilled.
   const stopped = me.paused || !running();
-  const list = db.prepare(`SELECT * FROM orders WHERE status = 'pending' ${stopped ? "AND side = 'sell'" : ''} ORDER BY id LIMIT 40`).all();
+  const list = db.prepare(`SELECT * FROM orders WHERE status = 'pending' ${stopped ? "AND side = 'sell'" : ''} ORDER BY side DESC, id LIMIT 40`).all();
   if (!list.length) { me.beat(stopped ? (me.paused ? 'Paused (sells still go through)' : 'Desk stopped (sells still go through)') : 'No orders waiting'); return; }
   busy = true;
-  const s = settings();
   let filled = 0;
   try {
     const byChain = {};
@@ -30,24 +30,47 @@ async function round() {
       try { got = await pairs(chain, [...new Set(os.map(o => o.token))], me, Object.fromEntries(os.filter(o => o.pair).map(o => [o.token, o.pair]))); }
       catch (e) { me.fail(e, 'No fresh prices; orders wait'); }
       for (const o of os) {
-        const p = got.get(o.token), price = p && +p.priceUsd, liq = p && p.liquidity && p.liquidity.usd;
-        try { if (o.side === 'buy' ? buy(o, price, liq, s) : sell(o, price, liq, s)) filled++; }
+        if (o.side === 'buy' && (me.paused || !running())) continue;
+        const p = matchesPool(o, got.get(o.token)) ? got.get(o.token) : null, price = p && +p.priceUsd, liq = p && p.liquidity && p.liquidity.usd;
+        try { if (settle(o, price, liq)) filled++; }
         catch (e) { me.fail(e, `Order ${o.id} failed`); db.prepare("UPDATE orders SET status = 'failed', note = ? WHERE id = ?").run(String(e.message).slice(0, 200), o.id); }
       }
     }
     me.done(filled ? `Filled ${filled} order${filled === 1 ? '' : 's'}` : 'Waiting for prices');
-  } finally { busy = false; }
+  } catch (e) { me.fail(e, 'Order cycle failed'); } finally { busy = false; }
 }
 
 function giveUp(o, note) { db.prepare("UPDATE orders SET status = 'cancelled', note = ?, done_at = ? WHERE id = ?").run(note, Date.now(), o.id); }
 
+// After the network wait, validate and commit all accounting as one synchronous unit.
+export function settle(o, price, liq) {
+  if (!db.prepare("SELECT 1 FROM orders WHERE id = ? AND status = 'pending'").get(o.id)) return false;
+  const s = settings();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const filled = o.side === 'buy' ? buy(o, price, liq, s) : sell(o, price, liq, s);
+    db.exec('COMMIT');
+    return filled;
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+}
+
 function buy(o, price, liq, s) {
-  if (!price || !liq) {
+  if (!running() || me?.paused) return false;
+  if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(liq) || liq < 0) {
     db.prepare('UPDATE orders SET tries = tries + 1 WHERE id = ?').run(o.id);
-    if (o.tries >= 5) giveUp(o, 'no fresh price after 5 tries');
+    if (o.tries >= 4) giveUp(o, 'no fresh price after 5 tries');
     return false;
   }
   if (Date.now() - o.at > 3 * 60e3) { giveUp(o, 'too old: the signal went stale before a price came back'); return false; }
+  if (liq < s.minLiquidity) { giveUp(o, 'pool below minimum liquidity at fill'); return false; }
+  const signal = db.prepare('SELECT at, version, score, setup FROM decisions WHERE id = ?').get(o.decision_id);
+  if (!signal || signal.version !== version(s) || (o.lane !== 'random' && Date.now() - signal.at > 180000)) {
+    giveUp(o, 'signal expired or strategy changed'); return false;
+  }
+  const [ok, reason, cap] = check(o.lane, { ...o, ...signal, liq }, s, true);
+  if (!ok) { giveUp(o, reason); return false; }
+  o = { ...o, usd: Math.min(o.usd, cap) };
+  db.prepare('UPDATE orders SET usd = ? WHERE id = ?').run(o.usd, o.id);
   const f = fillBuy(o.usd, price, liq, s);
   const stop = f.fill * (1 - s.stopLossPct / 100);
   const dec = o.decision_id ? db.prepare('SELECT mcap, setup, score, version FROM decisions WHERE id = ?').get(o.decision_id) : null;
@@ -71,13 +94,14 @@ function sell(o, price, liq, s) {
   const pos = db.prepare('SELECT * FROM positions WHERE id = ?').get(o.position_id);
   if (!pos || pos.status !== 'open') { giveUp(o, 'position already closed'); return false; }
   let note = null;
-  if (!price) {
+  if (!Number.isFinite(price) || price <= 0) {
     db.prepare('UPDATE orders SET tries = tries + 1 WHERE id = ?').run(o.id);
-    if (o.tries < 6 && o.reason !== 'DATA_LOST') return false;
+    if (Date.now() - (pos.last_seen || pos.opened_at) < 6 * 3600e3) return false;
     price = pos.last_price; liq = pos.last_liq || pos.entry_liq; note = 'no fresh price; filled at the last known price';
   }
+  if (!Number.isFinite(price) || price <= 0) return false;
   const qty = o.fraction >= 0.999 ? pos.remaining : pos.remaining * o.fraction;
-  const f = fillSell(qty, price, liq || pos.entry_liq, s);
+  const f = fillSell(qty, price, liq ?? pos.entry_liq, s);
   const remaining = Math.max(0, pos.remaining - qty), closing = remaining <= pos.qty * 1e-9;
   const proceeds = pos.proceeds_usd + f.usd;
   db.prepare("INSERT INTO fills (position_id, at, side, quote_price, fill_price, qty, usd, fee_usd, impact_pct, reason) VALUES (?, ?, 'sell', ?, ?, ?, ?, ?, ?, ?)")

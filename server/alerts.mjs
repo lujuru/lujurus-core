@@ -40,8 +40,9 @@ async function send(msg, png, filename) {
   const fd = new FormData();
   fd.append('payload_json', JSON.stringify({ embeds: [{ ...(msg.embed || {}), ...(png ? { image: { url: 'attachment://' + filename } } : {}) }], components: msg.components || [], allowed_mentions: { parse: [] }, attachments: png ? [{ id: 0, filename }] : [] }));
   if (png) fd.append('files[0]', new Blob([png], { type: 'image/png' }), filename);
-  const r = await fetch(`${API}/channels/${a.channelId}/messages`, { method: 'POST', headers: { Authorization: 'Bot ' + token, 'User-Agent': 'DiscordBot (paper-desk, 1.0)' }, body: fd });
+  const r = await fetch(`${API}/channels/${a.channelId}/messages`, { method: 'POST', headers: { Authorization: 'Bot ' + token, 'User-Agent': 'DiscordBot (paper-desk, 1.0)' }, body: fd, signal: AbortSignal.timeout(15000) });
   if (r.status === 429) { const j = await r.json().catch(() => ({})); const e = new Error('Discord asked to wait'); e.wait = (j.retry_after || 5) * 1000; throw e; }
+  if (r.status >= 500) throw Object.assign(new Error('Discord temporarily unavailable'), { transient: true });
   if (!r.ok) {
     const j = await r.json().catch(() => ({}));
     if (r.status === 403 || j.code === 50013 || j.code === 50001) throw new Error('The bot cannot post in that channel. In Discord, open the channel → Edit Channel → Permissions, add the bot, and allow View Channel, Send Messages and Attach Files.');
@@ -53,7 +54,13 @@ async function send(msg, png, filename) {
   kv.set('alert-error', null);
 }
 
-function enqueue(job) { if (queue.length < 40) queue.push(job); pump(); }
+const capacity = 40;
+function enqueue(job) {
+  if (queue.length >= capacity) return false;
+  queue.push(job);
+  pump().catch(e => me.fail(e, 'Alert queue interrupted'));
+  return true;
+}
 async function pump() {
   if (busy) return; busy = true;
   try {
@@ -61,7 +68,13 @@ async function pump() {
       const job = queue[0];
       try { const { msg, png, filename } = await job(); await send(msg, png, filename); queue.shift(); me.done(`Sent ${filename}`); }
       catch (e) {
-        if (e.wait) { await new Promise(r => setTimeout(r, Math.min(e.wait, 60e3))); continue; }
+        if (e.wait || e.transient) {
+          job.retries = (job.retries || 0) + 1;
+          if (job.retries <= 3) {
+            await new Promise(r => setTimeout(r, e.wait || 1000 * 2 ** job.retries));
+            continue;
+          }
+        }
         queue.shift(); kv.set('alert-error', { at: Date.now(), text: e.message }); me.fail(e, 'Could not post a card to Discord');
       }
       await new Promise(r => setTimeout(r, 2000));
@@ -70,17 +83,23 @@ async function pump() {
 }
 
 // Card for a buy / sell / partial event (ref = position id).
+export function eventFill(fills, side, at) {
+  // Queued partial-sale cards may render after the final sale.
+  const match = [...fills].reverse().find(x => x.at <= at && x.side === (side === 'buy' ? 'buy' : 'sell'));
+  if (!match) throw new Error('No matching fill for this event');
+  return match;
+}
 export function tradeJob(kind, posId, at = Date.now()) {
   return async () => {
     const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
     if (!p) throw new Error('position ' + posId + ' is gone');
     const side = kind === 'buy' ? 'buy' : kind === 'partial' ? 'partial' : 'sell';
-    const fills = db.prepare('SELECT * FROM fills WHERE position_id = ? ORDER BY at').all(posId);
-    const f = side === 'buy' ? fills.find(x => x.side === 'buy') : [...fills].reverse().find(x => x.side !== 'buy') || {};
+    const fills = db.prepare('SELECT * FROM fills WHERE position_id = ? ORDER BY at, id').all(posId);
+    const f = eventFill(fills, side, at);
     const d = p.decision_id ? db.prepare('SELECT setup, score FROM decisions WHERE id = ?').get(p.decision_id) : null;
     const pnl = side === 'sell' ? p.pnl_usd : null;
-    const png = tradeCard(side, p, { at, usd: f.usd || p.cost_usd, pnl, fill: f.fill_price, fraction: p.cost_usd ? (f.usd || 0) / p.cost_usd : 0.5,
-      reasonText: reasonText(p.exit_reason || f.reason || ''), setup: p.setup || d?.setup, score: p.score ?? d?.score, s: settings() });
+    const png = tradeCard(side, p, { at, usd: f.usd || p.cost_usd, pnl, fill: f.fill_price, fraction: p.qty ? f.qty / p.qty : 0.5,
+      reasonText: reasonText(f.reason || p.exit_reason || ''), setup: p.setup || d?.setup, score: p.score ?? d?.score, s: settings() });
     const col = side === 'buy' ? 0x075abe : side === 'partial' || pnl >= 0 ? 0x027756 : 0xbd3549;
     return { msg: coinBits(p.chain, p.token, p.symbol || 'coin', col), png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
   };
@@ -109,7 +128,7 @@ function signalJob(decId) {
   };
 }
 
-export function testAlert() { enqueue(dailyJob('Test card · Daily P&L')); return { queued: true }; }
+export function testAlert() { return { queued: enqueue(dailyJob('Test card · Daily P&L')) }; }
 export function alertPreview(kind) {
   const p = db.prepare('SELECT id FROM positions ORDER BY id DESC LIMIT 1').get();
   return (kind === 'trade' && p ? tradeJob('buy', p.id) : dailyJob())();
@@ -127,6 +146,7 @@ export async function healthWatch() {
   for (const c of await cards()) {
     if (c.id === 'alerts' || c.paused) { delete state[c.id]; continue; }
     const quiet = !c.lastBeat || now - c.lastBeat > (QUIET_FOR[c.id] || QUIET), was = state[c.id] && state[c.id].down;
+    if (queue.length >= capacity) break;
     if (quiet && !was) {
       state[c.id] = { down: true, at: now };
       const mins = c.lastBeat ? Math.round((now - c.lastBeat) / 60e3) : null;
@@ -157,6 +177,7 @@ export function startAlerts() {
     let last = kv.get('alert-last', 0);
     const rows = db.prepare("SELECT * FROM events WHERE id > ? AND kind IN ('buy','sell','partial','signal') ORDER BY id LIMIT 20").all(last);
     for (const e of rows) {
+      if (queue.length >= capacity) break; // Keep the cursor before unscheduled alerts.
       last = e.id;
       if (e.kind === 'buy' && a.buys && e.ref) enqueue(tradeJob('buy', +e.ref, e.at));
       else if (e.kind === 'sell' && a.sells && e.ref) enqueue(tradeJob('sell', +e.ref, e.at));
@@ -166,7 +187,7 @@ export function startAlerts() {
     kv.set('alert-last', last);
     // Daily card once a day at the chosen Eastern-time hour.
     const dayKey = etDay();
-    if (a.daily && etParts().h === a.dailyHour && kv.get('alert-daily', '') !== dayKey) { kv.set('alert-daily', dayKey); enqueue(dailyJob()); }
+    if (a.daily && etParts().h === a.dailyHour && kv.get('alert-daily', '') !== dayKey) { if (enqueue(dailyJob())) kv.set('alert-daily', dayKey); }
     const err = kv.get('alert-error', null);
     if (!err) me.beat(`Watching for trades · channel …${a.channelId.slice(-4)}`);
   }, 10e3).unref();
