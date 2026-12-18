@@ -65,15 +65,25 @@ async function discover(s) {
   }
   if (s.chains.includes('solana') && now - lastPump > PUMP_EVERY) {
     lastPump = now;
-    // Pump.fun's own site feed (unofficial, no key). If it refuses servers, the other sources still cover graduated coins.
-    for (const [u, src] of [['https://frontend-api-v3.pump.fun/coins?offset=0&limit=50&sort=last_trade_timestamp&order=DESC&includeNsfw=false', 'pump.fun active'],
-      ['https://frontend-api-v3.pump.fun/coins/king-of-the-hill?includeNsfw=false', 'pump.fun king of the hill']]) {
-      try {
-        const j = await get(u, 'pump', me, { headers: { Origin: 'https://pump.fun', Referer: 'https://pump.fun/' } });
-        const list = Array.isArray(j) ? j : Array.isArray(j && j.coins) ? j.coins : j && j.mint ? [j] : [];
-        for (const c of list) if (c.mint && (+c.usd_market_cap || 0) >= Math.min(s.minMcap, 25000)) add('solana', c.mint, src, { pump: true });
-      } catch (e) { if (!e.budget && !e.refused) me.fail(e, 'Pump.fun did not answer'); }
+    // Pump.fun's own site feed is unofficial and moves between addresses. Try each known address; a 404 or a
+    // refusal is not an error (DEX Screener's lists still carry pump.fun coins), it only rests this source.
+    const H = { headers: { Origin: 'https://pump.fun', Referer: 'https://pump.fun/', Accept: 'application/json' } };
+    const FEEDS = [
+      ['pump.fun active', ['https://frontend-api-v3.pump.fun/coins/currently-live?offset=0&limit=50&includeNsfw=false', 'https://frontend-api-v3.pump.fun/coins?offset=0&limit=50&sort=last_trade_timestamp&order=DESC&includeNsfw=false', 'https://frontend-api.pump.fun/coins?offset=0&limit=50&sort=last_trade_timestamp&order=DESC&includeNsfw=false']],
+      ['pump.fun king of the hill', ['https://frontend-api-v3.pump.fun/coins/king-of-the-hill?includeNsfw=false', 'https://frontend-api.pump.fun/coins/king-of-the-hill?includeNsfw=false']],
+    ];
+    let any = false;
+    for (const [src, urls] of FEEDS) {
+      for (const u of urls) {
+        try {
+          const j = await get(u, 'pump', me, H);
+          const list = Array.isArray(j) ? j : Array.isArray(j && j.coins) ? j.coins : j && j.mint ? [j] : [];
+          for (const c of list) if (c.mint && (+c.usd_market_cap || 0) >= Math.min(s.minMcap, 25000)) add('solana', c.mint, src, { pump: true });
+          any = true; break;
+        } catch (e) { if (e.budget || e.refused) break; }
+      }
     }
+    if (!any) lastPump = now + 6 * 3600e3 - PUMP_EVERY; // rest pump.fun for 6 hours, quietly
   }
   return found;
 }
