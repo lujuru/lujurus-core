@@ -1,0 +1,15 @@
+# Checks the server on every push: every file parses and the trade desk's regression tests pass. Free, no secrets.
+name: Check
+on: [push, pull_request, workflow_dispatch]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Every server file parses
+        run: for f in server/*.mjs; do node --check "$f" || exit 1; done
+      - name: Regression tests
+        run: node --test server/test/*.test.mjs
