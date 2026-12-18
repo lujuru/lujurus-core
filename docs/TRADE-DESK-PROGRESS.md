@@ -28,3 +28,11 @@ John's own bot names are used: Bridge, Scanner, Analyst, Risk, Executor, Manager
 ## Next
 1. After deploy: check /trader live; watch the first real decisions; tune thresholds from the Brain tab.
 2. Later: optional Discord alerts; HQ market radar from Scanner data (John wants HQ to evolve with it).
+
+## 2026-12-18 checkpoint
+- Discord alerts live in server/alerts.mjs (Bridge starts it). Channel 1583180536955015351, existing bot via DISCORD_TOKEN.
+  Messages are image embeds only: ▸ title linked to DEX Screener, CA in a copy box, Chart/Solscan/pump.fun link buttons. No HQ links or name.
+- Everything on the desk uses Eastern time (desk.mjs etDayStart/etDay/etStamp). The daily card goes out at an Eastern hour (default 20).
+- HQ: "Trade bot" in the top nav; the Overview shows a live pipeline; Settings → Discord alerts has a test button.
+- Expected refusals (Reddit 403, pump.fun 404/403) rest quietly instead of showing errors. Old errors clear after a good round.
+- HQ sign-in now clears the read-only share cookie.
