@@ -94,3 +94,19 @@ test('cards render as PNG pictures', () => {
     dailyCard({ at: Date.now(), lanes: [{ id: 'main', name: 'Main', equity: 1010, start: 1000, today: 10, trades: 1, winRate: 1 }], series: [] })])
     assert.deepEqual([...png.subarray(0, 4)], sig);
 });
+test('a bot that goes quiet gets one red Discord notice, then a green one when it is back', async () => {
+  const { bot } = await import('../bots.mjs');
+  process.env.DISCORD_TOKEN = 'test-token';
+  const { startAlerts, healthWatch } = await import('../alerts.mjs');
+  startAlerts();
+  const real = globalThis.fetch, sent = [];
+  globalThis.fetch = async (u, init) => { const fd = init.body; sent.push(JSON.parse(fd.get('payload_json')).embeds[0].title); return new Response('{}', { status: 200 }); };
+  try {
+    const x = bot('quiet-test', { name: 'Quiet test' });
+    await healthWatch(); await healthWatch();               // never beat: exactly one notice
+    await new Promise(r => setTimeout(r, 300));
+    x.beat('working'); await healthWatch();
+    await new Promise(r => setTimeout(r, 2600));
+    assert.deepEqual(sent.filter(t => /Quiet test/.test(t)), ['🔴 Quiet test stopped', '🟢 Quiet test is running again']);
+  } finally { globalThis.fetch = real; delete process.env.DISCORD_TOKEN; }
+});

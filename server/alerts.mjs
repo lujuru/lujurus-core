@@ -1,18 +1,18 @@
 // Alerts: posts paper-trade cards (PNG pictures in the site's theme) to one Discord channel through the bot
 // already in your server. Messages carry the coin, its contract address and the result. They never link to
 // HQ or name it: the pictures say "Paper desk" and nothing else.
-import { bot } from './bots.mjs';
+import { bot, cards } from './bots.mjs';
 import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart } from './desk.mjs';
 import { tradeCard, dailyCard, signalCard } from './cards.mjs';
 import { reasonText } from './executor.mjs';
 
 const API = 'https://discord.com/api/v10';
-export const ALERT_DEFAULTS = { on: true, channelId: '1583180536955015351', buys: true, sells: true, partials: true, signals: false, daily: true, dailyHour: 20 };
+export const ALERT_DEFAULTS = { on: true, channelId: '1583180536955015351', buys: true, sells: true, partials: true, signals: false, daily: true, dailyHour: 20, health: true };
 const parse = (x, d) => { try { return x ? JSON.parse(x) : d; } catch { return d; } };
 export const alertSettings = () => ({ ...ALERT_DEFAULTS, ...kv.get('alerts', {}) });
 export function saveAlerts(b) {
   const cur = alertSettings(), out = { ...cur };
-  for (const k of ['on', 'buys', 'sells', 'partials', 'signals', 'daily']) if (k in b) out[k] = !!b[k];
+  for (const k of ['on', 'buys', 'sells', 'partials', 'signals', 'daily', 'health']) if (k in b) out[k] = !!b[k];
   if ('dailyHour' in b) out.dailyHour = Math.max(0, Math.min(23, Math.round(+b.dailyHour) || 0));
   if ('channelId' in b && /^\d{15,25}$/.test(String(b.channelId).trim())) out.channelId = String(b.channelId).trim();
   kv.set('alerts', out);
@@ -38,8 +38,8 @@ async function send(msg, png, filename) {
   const a = alertSettings();
   if (!token) throw new Error('DISCORD_TOKEN is not set on the server');
   const fd = new FormData();
-  fd.append('payload_json', JSON.stringify({ embeds: [{ ...(msg.embed || {}), image: { url: 'attachment://' + filename } }], components: msg.components || [], allowed_mentions: { parse: [] }, attachments: [{ id: 0, filename }] }));
-  fd.append('files[0]', new Blob([png], { type: 'image/png' }), filename);
+  fd.append('payload_json', JSON.stringify({ embeds: [{ ...(msg.embed || {}), ...(png ? { image: { url: 'attachment://' + filename } } : {}) }], components: msg.components || [], allowed_mentions: { parse: [] }, attachments: png ? [{ id: 0, filename }] : [] }));
+  if (png) fd.append('files[0]', new Blob([png], { type: 'image/png' }), filename);
   const r = await fetch(`${API}/channels/${a.channelId}/messages`, { method: 'POST', headers: { Authorization: 'Bot ' + token, 'User-Agent': 'DiscordBot (paper-desk, 1.0)' }, body: fd });
   if (r.status === 429) { const j = await r.json().catch(() => ({})); const e = new Error('Discord asked to wait'); e.wait = (j.retry_after || 5) * 1000; throw e; }
   if (!r.ok) {
@@ -116,9 +116,36 @@ export function alertPreview(kind) {
 }
 export function alertStatus() { return { settings: alertSettings(), token: !!token, lastSent: kv.get('alert-sent', null), lastError: kv.get('alert-error', null), queued: queue.length }; }
 
+// Health watch: every bot on this server (trade desk, research, holdings, Discord collector) sends heartbeats. If one
+// goes quiet for 20 minutes, a red notice goes to the channel; a green one when it is back. One notice per
+// change, so a stopped bot does not repeat every minute.
+const QUIET = 20 * 60e3, QUIET_FOR = { discord: 3 * 3600e3 };   // the Discord collector syncs in bursts
+export async function healthWatch() {
+  const a = alertSettings();
+  if (!a.on || !a.health || !token) return;
+  const state = kv.get('health-state', {}), now = Date.now();
+  for (const c of await cards()) {
+    if (c.id === 'alerts' || c.paused) { delete state[c.id]; continue; }
+    const quiet = !c.lastBeat || now - c.lastBeat > (QUIET_FOR[c.id] || QUIET), was = state[c.id] && state[c.id].down;
+    if (quiet && !was) {
+      state[c.id] = { down: true, at: now };
+      const mins = c.lastBeat ? Math.round((now - c.lastBeat) / 60e3) : null;
+      const err = c.lastError && (c.lastError.message || c.lastError.text);
+      enqueue(async () => ({ png: null, filename: 'health-' + c.id, msg: { embed: { color: 0xbd3549, title: `🔴 ${c.name} stopped`,
+        description: `No heartbeat ${mins != null ? `for ${mins} min` : 'yet'}.${c.task ? `\nLast task: ${String(c.task).slice(0, 160)}` : ''}${err ? `\nLast error: ${String(err).slice(0, 200)}` : ''}` } } }));
+    } else if (!quiet && was) {
+      const down = Math.round((now - state[c.id].at) / 60e3); delete state[c.id];
+      enqueue(async () => ({ png: null, filename: 'health-' + c.id, msg: { embed: { color: 0x027756, title: `🟢 ${c.name} is running again`, description: `Back after about ${down} min.` } } }));
+    }
+  }
+  kv.set('health-state', state);
+}
+
 export function startAlerts() {
   token = process.env.DISCORD_TOKEN || null;
   me = bot('alerts', { name: 'Alerts', does: 'Posts paper-trade picture cards (coin, contract address, P&L) to your Discord channel.' });
+  // Give every bot five minutes to report in after a restart before judging its health.
+  setTimeout(() => { healthWatch().catch(e => console.error('health watch', e.message)); setInterval(() => healthWatch().catch(e => console.error('health watch', e.message)), 60e3).unref(); }, 5 * 60e3).unref();
   // Start from now: never flood the channel with old trades.
   // One card by itself after this update, so John can see alerts reach Discord without pressing anything.
   // It shows the real results so far. Sent once; a later restart does not repeat it.
