@@ -10,6 +10,7 @@ import { startExecutor, reasonText } from './executor.mjs';
 import { startManager, closeByYou } from './manager.mjs';
 import { startBrain, relearn } from './brain.mjs';
 import { startBackup, backups, reviewText } from './backup.mjs';
+import { audit } from './audit.mjs';
 import { startAlerts, alertStatus, saveAlerts, testAlert, alertPreview } from './alerts.mjs';
 
 const DESK_BOTS = ['bridge', 'scanner', 'analyst', 'risk', 'executor', 'manager', 'brain', 'backup', 'alerts'];
@@ -76,7 +77,7 @@ function brainOut() {
   const b = kv.get('brain', {}), s = settings();
   const laneCompare = Object.keys(LANES).map(id => ({ id, name: LANES[id].name, ...laneStats(id) }));
   const versions = db.prepare("SELECT version, lane, COUNT(*) n, SUM(CASE WHEN pnl_usd > 0 THEN 1 ELSE 0 END) w, SUM(pnl_usd) pnl FROM positions WHERE status = 'closed' GROUP BY version, lane ORDER BY MAX(closed_at) DESC LIMIT 30").all();
-  return { ...b, laneCompare, versions, current: version(s), settings: { stopLossPct: s.stopLossPct, tp1Pct: s.tp1Pct, feePct: s.feePct, slipPct: s.slipPct } };
+  return { ...b, audit: audit(7), laneCompare, versions, current: version(s), settings: { stopLossPct: s.stopLossPct, tp1Pct: s.tp1Pct, feePct: s.feePct, slipPct: s.slipPct } };
 }
 
 function reset(what) {

@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { bot } from './bots.mjs';
+import { auditText } from './audit.mjs';
 import { db, kv, log, lane, laneStats, LANES, settings, version, usd, etStamp } from './desk.mjs';
 
 const HOUR = 3600e3, KEEP = 24;
@@ -81,6 +82,7 @@ export function reviewText(now = Date.now()) {
   for (const l of b.lessons || []) L.push('  ' + (l.good ? '+ ' : '- ') + l.text);
   L.push('', 'Last 15 desk events:');
   for (const e of db.prepare('SELECT * FROM events ORDER BY id DESC LIMIT 15').all()) L.push(`  ${new Date(e.at).toISOString().slice(11, 16)} ${e.bot.padEnd(8)} ${e.text}`);
+  L.push('', auditText());
   return L.join('\n') + '\n';
 }
 function review(now) {

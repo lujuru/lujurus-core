@@ -126,7 +126,7 @@ export function events(limit = 60, since = 0) {
 
 /* ---------- outside sources, each with its own budget so free limits always hold ---------- */
 const UA = 'Mozilla/5.0 (compatible; lujurus-desk/1.0)';
-const BUDGET = { dex: 200, dexMeta: 40, gecko: 8, rug: 12, honeypot: 10, news: 3, pump: 6 };   // requests per minute
+const BUDGET = { dex: 200, dexMeta: 40, gecko: 8, rug: 12, honeypot: 10, news: 3, pump: 6, chain: 30 };   // requests per minute
 const spent = {}, cool = {};
 export const health = {};   // per source: ok and error counts today, last error
 export function canUse(source) {
@@ -151,7 +151,33 @@ function mark(source, ok, err) {
   h.cooling = cool[source] && cool[source] > Date.now() ? cool[source] : 0;
 }
 // get(url, source, me): me is the calling bot's hub handle, so its card shows its own source use.
-export async function get(url, source, me, { as = 'json', ms = 12000, headers = {} } = {}) {
+// Two bots asking for the same address at the same moment share one request (and one unit of budget).
+const inflight = new Map();
+export function get(url, source, me, opt = {}) {
+  const key = source + ' ' + url;
+  if (inflight.has(key)) return inflight.get(key);
+  const p = getOnce(url, source, me, opt).finally(() => inflight.delete(key));
+  inflight.set(key, p);
+  return p;
+}
+// Independent check straight from the Solana blockchain (public RPC, free, no key), so the desk does not
+// have to take a third-party safety report on trust.
+const RPCS = ['https://api.mainnet-beta.solana.com', 'https://solana-rpc.publicnode.com'];
+export async function rpc(method, params, me) {
+  let last;
+  for (const u of RPCS) {
+    if (!canUse('chain')) { const e = new Error('chain checks are resting to stay inside the free limit'); e.budget = true; throw e; }
+    spent.chain.push(Date.now()); if (me) me.use('chain');
+    try {
+      const r = await fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': UA }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal: AbortSignal.timeout(10000) });
+      if (!r.ok) throw new Error('chain RPC answered ' + r.status);
+      const j = await r.json(); if (j.error) throw new Error('chain RPC: ' + (j.error.message || 'error'));
+      mark('chain', true); return j.result;
+    } catch (e) { last = e; mark('chain', false, e.message); }
+  }
+  throw last;
+}
+async function getOnce(url, source, me, { as = 'json', ms = 12000, headers = {} } = {}) {
   if (!canUse(source)) { const e = new Error(source + ' is resting to stay inside its free limit'); e.budget = true; throw e; }
   spent[source].push(Date.now());
   if (me) me.use(source);

@@ -15,7 +15,7 @@
 //   7 Decision   score against your minimum; BUY needs a setup and a clean safety step.
 // A missing source is "unknown", never a fail; only measured problems reject.
 import { bot, post, read } from './bots.mjs';
-import { db, get, settings, running, log, kv, version, buckets, CHAINS, num, usd } from './desk.mjs';
+import { db, get, settings, running, log, kv, version, buckets, CHAINS, num, usd, rpc } from './desk.mjs';
 
 const ROUND = 30e3, PER_ROUND = 8;
 const RECHECK = { BUY: 10 * 60e3, WATCH: 3 * 60e3, REJECT: 8 * 60e3, BASICS: 20 * 60e3 };
@@ -66,6 +66,38 @@ function chartRead(cs, price, s) {
 /* ---------- safety ---------- */
 async function safety(chain, token) {
   if (chain === 'solana') {
+    const [rc, ch] = await Promise.allSettled([rugReport(token), chainFacts(token)]);
+    return verify(rc, ch);
+  }
+  return otherSafety(chain, token);
+}
+
+// What the blockchain itself says: mint and freeze switches and supply. Free public RPC.
+function chainFacts(token) {
+  return cached('c:' + token, 20 * 60e3, async () => {
+    const acc = await rpc('getAccountInfo', [token, { encoding: 'jsonParsed', commitment: 'confirmed' }], me);
+    const info = acc && acc.value && acc.value.data && acc.value.data.parsed && acc.value.data.parsed.info;
+    if (!info) throw new Error('not a token on chain');
+    return { mint: !!info.mintAuthority, freeze: !!info.freezeAuthority, supply: +info.supply || null };
+  });
+}
+// RugCheck's report checked against the chain. If they disagree, the chain wins and the coin is refused.
+export function verify(rc, ch) {
+  const c = ch.status === 'fulfilled' ? ch.value : null;
+  if (rc.status !== 'fulfilled') {
+    if (c && (c.mint || c.freeze)) return { state: 'danger', source: 'Blockchain', detail: c.mint ? 'mint authority is on (more coins can be printed)' : 'freeze authority is on (coins can be frozen)', mint: c.mint, freeze: c.freeze };
+    throw rc.reason;
+  }
+  const r = { ...rc.value };
+  if (!c) { r.detail += '; not yet confirmed on chain'; return r; }
+  const lies = [];
+  if (c.mint && !r.mint) lies.push('the chain shows mint authority ON (the report said off)');
+  if (c.freeze && !r.freeze) lies.push('the chain shows freeze authority ON (the report said off)');
+  if (lies.length) return { ...r, state: 'danger', source: 'Blockchain check', detail: lies.join('; ') };
+  r.chainVerified = true; r.detail += '; mint and freeze confirmed on chain';
+  return r;
+}
+function rugReport(token) {
     return cached('r:' + token, 20 * 60e3, async () => {
       // Full report: risks plus holders, so it can see insiders and wallets that hold too much.
       const j = await get(`https://api.rugcheck.xyz/v1/tokens/${token}/report`, 'rug', me, { ms: 20000 });
@@ -85,10 +117,25 @@ async function safety(chain, token) {
       if (top10 > 45) danger.push(`top 10 wallets hold ${top10.toFixed(0)}%`);
       if (insiders >= 3) danger.push(`${insiders} insider wallets found`);
       const warn = risks.filter(r => r.level === 'warn').map(r => r.name);
-      const facts = [out.holders ? `${out.holders.toLocaleString('en-US')} holders` : null, out.top10 != null ? `top 10 hold ${out.top10}%` : null, `${insiders} insiders`].filter(Boolean).join(', ');
+      // Developer wallet: how much of the supply the creator still holds.
+      const supply = +(j.token && j.token.supply) || 0, dev = supply && j.creatorBalance != null ? +j.creatorBalance / supply * 100 : null;
+      out.devPct = dev != null && isFinite(dev) ? +dev.toFixed(1) : null;
+      if (out.devPct != null && out.devPct > 10) danger.push(`the developer still holds ${out.devPct.toFixed(0)}%`);
+      else if (out.devPct != null && out.devPct > 4) warn.push(`developer holds ${out.devPct.toFixed(0)}%`);
+      // Liquidity lock: share of the pool's LP that is locked or burned, so it cannot be pulled.
+      const locks = (j.markets || []).map(m => m.lp && +m.lp.lpLockedPct).filter(x => isFinite(x));
+      out.lpLocked = locks.length ? +Math.max(...locks).toFixed(0) : null;
+      if (out.lpLocked != null && out.lpLocked < 50) warn.push(`only ${out.lpLocked}% of liquidity locked`);
+      // Insider networks: groups of wallets funded together (snipers and bundlers usually show up here).
+      const nets = Array.isArray(j.insiderNetworks) ? j.insiderNetworks : [];
+      out.networkWallets = nets.reduce((a, n) => a + (+n.size || (Array.isArray(n.wallets) ? n.wallets.length : 0) || 0), 0);
+      if (out.networkWallets >= 10) danger.push(`a network of ${out.networkWallets} linked wallets (snipers or bundlers)`);
+      else if (out.networkWallets >= 4) warn.push(`${out.networkWallets} linked wallets`);
+      const facts = [out.holders ? `${out.holders.toLocaleString('en-US')} holders` : null, out.top10 != null ? `top 10 hold ${out.top10}%` : null, `${insiders} insiders`, out.devPct != null ? `dev ${out.devPct}%` : null, out.lpLocked != null ? `LP ${out.lpLocked}% locked` : null].filter(Boolean).join(', ');
       return { ...out, state: danger.length ? 'danger' : warn.length || top10 > 30 || insiders ? 'warnings' : 'clean', detail: danger.length ? danger.join('; ') : `${facts}${warn.length ? '; ' + warn.slice(0, 3).join(', ') : '; no risks listed'}` };
     });
-  }
+}
+async function otherSafety(chain, token) {
   if (CHAINS[chain] && CHAINS[chain].hp) {
     return cached('h:' + token, 30 * 60e3, async () => {
       const j = await get(`https://api.honeypot.is/v2/IsHoneypot?address=${token}&chainID=${CHAINS[chain].hp}`, 'honeypot', me);
@@ -197,7 +244,7 @@ async function think(row, s, brain) {
   // 4 Safety
   let safe;
   try { safe = await safety(row.chain, row.token); } catch (e) { safe = { state: 'unknown', detail: e.budget ? 'Safety source is resting (free limit)' : 'Safety source did not answer', source: null }; }
-  f.safety = safe.state; f.top10 = safe.top10 ?? null; f.insiders = safe.insiders ?? null; f.holders = safe.holders ?? null;
+  f.safety = safe.state; f.top10 = safe.top10 ?? null; f.insiders = safe.insiders ?? null; f.holders = safe.holders ?? null; f.devPct = safe.devPct ?? null; f.lpLocked = safe.lpLocked ?? null; f.networkWallets = safe.networkWallets ?? null; f.chainVerified = !!safe.chainVerified;
   if (safe.state === 'danger') { step('Safety', 'fail', `${safe.source}: ${safe.detail}.`); return done('REJECT', score, 'failed safety: ' + safe.detail); }
   if (safe.state === 'unknown' && s.requireSafety) { step('Safety', 'wait', `${safe.detail}. Your settings need a safety check before buying.`); return done('WATCH', score, 'waiting for a safety check'); }
   step('Safety', safe.state === 'clean' ? 'ok' : 'warn', `${safe.source ? safe.source + ': ' : ''}${safe.detail}.`);
