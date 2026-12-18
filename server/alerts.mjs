@@ -122,7 +122,7 @@ export function startAlerts() {
   // Start from now: never flood the channel with old trades.
   // One card by itself after this update, so John can see alerts reach Discord without pressing anything.
   // It shows the real results so far. Sent once; a later restart does not repeat it.
-  if (token && !kv.get('alert-hello-1', false)) { kv.set('alert-hello-1', true); setTimeout(() => enqueue(dailyJob('Paper desk results so far', true)), 45e3).unref(); }
+  if (token && !kv.get('alert-hello-2', false)) { kv.set('alert-hello-2', true); setTimeout(() => enqueue(dailyJob('Paper desk results so far', true)), 45e3).unref(); }
   if (kv.get('alert-last', null) == null) kv.set('alert-last', db.prepare('SELECT COALESCE(MAX(id),0) m FROM events').get().m);
   setInterval(() => {
     const a = alertSettings();
