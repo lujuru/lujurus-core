@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { bot } from './bots.mjs';
-import { db, kv, log, lane, laneStats, LANES, settings, version, usd } from './desk.mjs';
+import { db, kv, log, lane, laneStats, LANES, settings, version, usd, etStamp } from './desk.mjs';
 
 const HOUR = 3600e3, KEEP = 24;
 let me = null, dir = null, rdir = null;
@@ -62,7 +62,7 @@ function round() {
 export function reviewText(now = Date.now()) {
   const s = settings(), L = [];
   const pct = x => x == null ? '--' : (x * 100).toFixed(0) + '%';
-  L.push(`Lujurus paper desk review · ${new Date(now).toISOString().replace('T', ' ').slice(0, 16)} UTC · strategy ${version(s)} · PAPER ONLY`);
+  L.push(`Lujurus paper desk review · ${etStamp(now)} · strategy ${version(s)} · PAPER ONLY`);
   L.push('');
   for (const id of Object.keys(LANES)) {
     const a = lane(id, s), st = laneStats(id), d = laneStats(id, now - 864e5);

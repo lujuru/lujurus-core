@@ -2,12 +2,12 @@
 // already in your server. Messages carry the coin, its contract address and the result. They never link to
 // HQ or name it: the pictures say "Paper desk" and nothing else.
 import { bot } from './bots.mjs';
-import { db, kv, settings, lane, laneStats, LANES, events } from './desk.mjs';
+import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart } from './desk.mjs';
 import { tradeCard, dailyCard, signalCard } from './cards.mjs';
 import { reasonText } from './executor.mjs';
 
 const API = 'https://discord.com/api/v10';
-export const ALERT_DEFAULTS = { on: true, channelId: '1583180536955015351', buys: true, sells: true, partials: true, signals: false, daily: true, dailyHour: 23 };
+export const ALERT_DEFAULTS = { on: true, channelId: '1583180536955015351', buys: true, sells: true, partials: true, signals: false, daily: true, dailyHour: 20 };
 const parse = (x, d) => { try { return x ? JSON.parse(x) : d; } catch { return d; } };
 export const alertSettings = () => ({ ...ALERT_DEFAULTS, ...kv.get('alerts', {}) });
 export function saveAlerts(b) {
@@ -23,11 +23,22 @@ let me = null, token = null, busy = false;
 const queue = [];
 const usd = n => (n < 0 ? '-$' : '$') + Math.abs(n).toFixed(2);
 
-async function send(content, png, filename) {
+// No plain text in the channel: each message is the picture card inside an embed. For a coin, the embed's title
+// is a link to its public DEX Screener chart, the contract address sits in a copy box (tap and hold, or
+// click, to copy it), and link buttons open the chart and the coin's page. Nothing links to HQ.
+const CHART = { solana: 'solana', bsc: 'bsc', base: 'base', robinhood: 'robinhood' };
+function coinBits(chain, token, symbol, color) {
+  const chart = `https://dexscreener.com/${CHART[chain] || chain}/${token}`;
+  const btn = [{ type: 2, style: 5, label: 'Chart', emoji: { name: '📈' }, url: chart }];
+  if (chain === 'solana') btn.push({ type: 2, style: 5, label: 'Solscan', emoji: { name: '🔎' }, url: `https://solscan.io/token/${token}` });
+  if (chain === 'solana' && /pump$/i.test(token)) btn.push({ type: 2, style: 5, label: 'pump.fun', emoji: { name: '💊' }, url: `https://pump.fun/coin/${token}` });
+  return { embed: { title: `▸ ${symbol} · open chart`, url: chart, description: '```\n' + token + '\n```', color }, components: [{ type: 1, components: btn }] };
+}
+async function send(msg, png, filename) {
   const a = alertSettings();
   if (!token) throw new Error('DISCORD_TOKEN is not set on the server');
   const fd = new FormData();
-  fd.append('payload_json', JSON.stringify({ content, allowed_mentions: { parse: [] }, attachments: [{ id: 0, filename }] }));
+  fd.append('payload_json', JSON.stringify({ embeds: [{ ...(msg.embed || {}), image: { url: 'attachment://' + filename } }], components: msg.components || [], allowed_mentions: { parse: [] }, attachments: [{ id: 0, filename }] }));
   fd.append('files[0]', new Blob([png], { type: 'image/png' }), filename);
   const r = await fetch(`${API}/channels/${a.channelId}/messages`, { method: 'POST', headers: { Authorization: 'Bot ' + token, 'User-Agent': 'DiscordBot (paper-desk, 1.0)' }, body: fd });
   if (r.status === 429) { const j = await r.json().catch(() => ({})); const e = new Error('Discord asked to wait'); e.wait = (j.retry_after || 5) * 1000; throw e; }
@@ -48,7 +59,7 @@ async function pump() {
   try {
     while (queue.length) {
       const job = queue[0];
-      try { const { content, png, filename } = await job(); await send(content, png, filename); queue.shift(); me.done(`Sent ${filename}`); }
+      try { const { msg, png, filename } = await job(); await send(msg, png, filename); queue.shift(); me.done(`Sent ${filename}`); }
       catch (e) {
         if (e.wait) { await new Promise(r => setTimeout(r, Math.min(e.wait, 60e3))); continue; }
         queue.shift(); kv.set('alert-error', { at: Date.now(), text: e.message }); me.fail(e, 'Could not post a card to Discord');
@@ -70,17 +81,15 @@ export function tradeJob(kind, posId, at = Date.now()) {
     const pnl = side === 'sell' ? p.pnl_usd : null;
     const png = tradeCard(side, p, { at, usd: f.usd || p.cost_usd, pnl, fill: f.fill_price, fraction: p.cost_usd ? (f.usd || 0) / p.cost_usd : 0.5,
       reasonText: reasonText(p.exit_reason || f.reason || ''), setup: p.setup || d?.setup, score: p.score ?? d?.score, s: settings() });
-    const lineTop = side === 'buy' ? `🟦 **Paper buy · ${p.symbol}** · ${usd(f.usd || p.cost_usd)} at ~$${short(p.entry_mcap)} cap`
-      : side === 'partial' ? `🟩 **Paper take-profit · ${p.symbol}** · ${usd(f.usd || 0)} back`
-      : `${pnl >= 0 ? '🟩' : '🟥'} **Paper sell · ${p.symbol}** · ${pnl >= 0 ? '+' : ''}${usd(pnl)} (${((p.proceeds_usd / p.cost_usd - 1) * 100).toFixed(1)}%) · ${reasonText(p.exit_reason)}`;
-    return { content: `${lineTop}\n${p.chain} CA: \`${p.token}\``, png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
+    const col = side === 'buy' ? 0x075abe : side === 'partial' || pnl >= 0 ? 0x027756 : 0xbd3549;
+    return { msg: coinBits(p.chain, p.token, p.symbol || 'coin', col), png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
   };
 }
 function short(n) { n = +n || 0; return n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : n.toFixed(0); }
 
 export function dailyJob(title = 'Daily P&L') {
   return async () => {
-    const s = settings(), since = Date.now() - 24 * 3600e3;
+    const s = settings(), since = etDayStart();
     const lanes = Object.entries(LANES).filter(([id]) => s.lanes[id]).map(([id, l]) => {
       const a = lane(id, s), st = laneStats(id, since);
       return { id, name: l.name, equity: a.equity, start: a.start, today: st.pnl, trades: st.trades, winRate: st.winRate, open: a.open };
@@ -88,14 +97,14 @@ export function dailyJob(title = 'Daily P&L') {
     const series = db.prepare("SELECT at, equity FROM equity WHERE lane = 'main' AND at >= ? ORDER BY at").all(since).map(r => [r.at, r.equity]);
     const png = dailyCard({ at: Date.now(), lanes, series, title });
     const main = lanes.find(l => l.id === 'main') || lanes[0] || { today: 0, equity: 0 };
-    return { content: `📊 **${title}** · main lane ${main.today >= 0 ? '+' : ''}${usd(main.today || 0)} in 24h · equity ${usd(main.equity || 0)}`, png, filename: 'daily-pnl.png' };
+    return { msg: { embed: { color: (main.today || 0) >= 0 ? 0x027756 : 0xbd3549 } }, png, filename: 'daily-pnl.png' };
   };
 }
 function signalJob(decId) {
   return async () => {
     const d = db.prepare('SELECT * FROM decisions WHERE id = ?').get(decId);
     if (!d) throw new Error('decision gone');
-    return { content: `🔎 **Buy signal · ${d.symbol}** · score ${Math.round(d.score)}\n${d.chain} CA: \`${d.token}\``, png: signalCard(d, parse(d.steps, [])), filename: `signal-${d.id}.png` };
+    return { msg: coinBits(d.chain, d.token, d.symbol || 'coin', 0x075abe), png: signalCard(d, parse(d.steps, [])), filename: `signal-${d.id}.png` };
   };
 }
 
@@ -124,9 +133,9 @@ export function startAlerts() {
       else if (e.kind === 'signal' && a.signals && e.ref) enqueue(signalJob(+e.ref));
     }
     kv.set('alert-last', last);
-    // Daily card once a day at the chosen UTC hour.
-    const now = new Date(), dayKey = now.toISOString().slice(0, 10);
-    if (a.daily && now.getUTCHours() === a.dailyHour && kv.get('alert-daily', '') !== dayKey) { kv.set('alert-daily', dayKey); enqueue(dailyJob()); }
+    // Daily card once a day at the chosen Eastern-time hour.
+    const dayKey = etDay();
+    if (a.daily && etParts().h === a.dailyHour && kv.get('alert-daily', '') !== dayKey) { kv.set('alert-daily', dayKey); enqueue(dailyJob()); }
     const err = kv.get('alert-error', null);
     if (!err) me.beat(`Watching for trades · channel …${a.channelId.slice(-4)}`);
   }, 10e3).unref();

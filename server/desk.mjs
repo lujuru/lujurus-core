@@ -136,7 +136,14 @@ export function canUse(source) {
   while (list.length && list[0] < now - 60e3) list.shift();
   return list.length < (BUDGET[source] || 30);
 }
-const day = () => new Date().toISOString().slice(0, 10);
+// John's clock: everything the desk shows or counts by day uses Eastern time (New York, with daylight saving).
+export const TZ = 'America/New_York';
+const ETF = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+export function etParts(t = Date.now()) { const o = {}; for (const p of ETF.formatToParts(new Date(t))) o[p.type] = +p.value; return { y: o.year, m: o.month, d: o.day, h: o.hour % 24, mi: o.minute }; }
+export function etDayStart(t = Date.now()) { const p = etParts(t), off = Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi) - Math.floor(t / 60e3) * 60e3; return Date.UTC(p.y, p.m - 1, p.d) - off; }
+export const etDay = (t = Date.now()) => { const p = etParts(t); return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`; };
+export const etStamp = t => new Date(t).toLocaleString('en-US', { timeZone: TZ, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' ET';
+const day = () => etDay();
 function mark(source, ok, err) {
   const h = health[source] || (health[source] = { day: day(), ok: 0, err: 0, last: null, cooling: 0 });
   if (h.day !== day()) Object.assign(h, { day: day(), ok: 0, err: 0 });

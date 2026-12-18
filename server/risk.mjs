@@ -4,7 +4,7 @@
 //   same coin straight away), a daily loss limit that stops new buys for the rest of the day, and enough cash.
 //   Size: your position % of the lane's equity, capped at your maximum dollars per position.
 import { bot, post } from './bots.mjs';
-import { db, kv, settings, running, log, lane, LANES } from './desk.mjs';
+import { db, kv, settings, running, log, lane, LANES, etDayStart } from './desk.mjs';
 
 const ROUND = 10e3, FRESH = 3 * 60e3;
 let me = null;
@@ -30,7 +30,7 @@ export function wants(laneId, d, f, s) {
   return [false, 'random lane follows Main'];
 }
 
-function today() { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return d.getTime(); }
+function today() { return etDayStart(); }
 function check(laneId, d, s) {
   const L = lane(laneId, s);
   if (L.open >= s.maxOpen) return [false, `already holds ${L.open} positions (max ${s.maxOpen})`];

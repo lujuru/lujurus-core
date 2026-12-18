@@ -17,7 +17,7 @@ export function startHub(dataDir) {
   try {
     const s = JSON.parse(fs.readFileSync(file, 'utf8'));
     for (const x of s.feed || []) feed.push(x);
-    for (const [id, b] of Object.entries(s.bots || {})) bots.set(id, { ...blank(id), ...b, task: b.paused ? 'Paused' : 'Starting', started: Date.now() });
+    for (const [id, b] of Object.entries(s.bots || {})) bots.set(id, { ...blank(id), ...b, lastError: b.lastError && /refused|slow down/i.test(b.lastError.message) ? null : b.lastError, task: b.paused ? 'Paused' : 'Starting', started: Date.now() });
   } catch {}
   setInterval(saveNow, 60e3).unref();
 }
@@ -39,7 +39,7 @@ export function bot(id, info = {}) {
   return {
     get paused() { return b.paused; },
     beat(task) { b.lastBeat = Date.now(); if (task) b.task = task; dirty = true; },
-    done(task) { b.lastBeat = Date.now(); b.runs.push(Date.now()); trim(b.runs, DAY); if (task) b.task = task; dirty = true; },
+    done(task) { b.lastBeat = Date.now(); b.runs.push(Date.now()); if (b.lastError && Date.now() - b.lastError.at > 30 * 60e3) b.lastError = null; trim(b.runs, DAY); if (task) b.task = task; dirty = true; },
     fail(err, task) {
       b.lastBeat = Date.now(); b.errors.push(Date.now()); trim(b.errors, DAY);
       b.lastError = { at: Date.now(), message: String(err && err.message || err).slice(0, 200) };

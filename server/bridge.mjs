@@ -2,7 +2,7 @@
 // HQ checks your password, then asks here with the shared server key. Everything is read from the desk
 // database; controls (start, stop, settings, close a position, reset) are the only things that change it.
 import { bot, cards } from './bots.mjs';
-import { db, kv, openDesk, settings, saveSettings, version, running, log, events, lane, laneStats, LANES, CHAINS, DEFAULTS, health, buckets } from './desk.mjs';
+import { db, kv, openDesk, settings, saveSettings, version, running, log, events, lane, laneStats, LANES, CHAINS, DEFAULTS, health, buckets, etDayStart } from './desk.mjs';
 import { startScanner } from './scanner.mjs';
 import { startAnalyst } from './analyst.mjs';
 import { startRisk } from './risk.mjs';
@@ -24,7 +24,7 @@ export function startDesk(dataDir, { searchDiscord } = {}) {
   try { startAlerts(); } catch (e) { console.error('alerts did not start', e); }
 }
 
-const startOfDay = () => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return d.getTime(); };
+const startOfDay = () => etDayStart();
 const parse = (x, d) => { try { return x ? JSON.parse(x) : d; } catch { return d; } };
 function positionOut(p) {
   const value = p.status === 'open' ? p.remaining * (p.last_price || p.entry_price) : 0;

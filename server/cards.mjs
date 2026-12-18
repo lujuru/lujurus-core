@@ -127,7 +127,7 @@ export const signed = n => n == null || !isFinite(n) ? '--' : (n >= 0 ? '+' : ''
 export const pct = (n, d = 1) => n == null || !isFinite(n) ? '--' : (n >= 0 ? '+' : '−') + Math.abs(n).toFixed(d) + '%';
 export const short = n => n == null || !isFinite(n) ? '--' : n >= 1e9 ? '$' + (n / 1e9).toFixed(2) + 'B' : n >= 1e6 ? '$' + (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? '$' + (n / 1e3).toFixed(n >= 1e5 ? 0 : 1) + 'k' : '$' + n.toFixed(0);
 const dur = ms => { const m = Math.round(ms / 60e3); return m < 60 ? m + 'm' : m < 1440 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : Math.floor(m / 1440) + 'd ' + Math.floor(m % 1440 / 60) + 'h'; };
-const stamp = t => new Date(t).toLocaleString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).toUpperCase() + ' UTC';
+const stamp = t => new Date(t).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).toUpperCase() + ' ET';
 const LANE = { main: 'Main', early: 'Early', momentum: 'Momentum', random: 'Random' };
 
 function frame(w, h, lane, at, label) {
