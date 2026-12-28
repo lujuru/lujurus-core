@@ -1,38 +1,42 @@
 // Paints the landscape behind every card: misty ridges, soft clouds, a snowy peak, pines. After John's two sample cards (Dec 28).
 // Nothing is loaded or copied. Each card gets a new landscape from random numbers, so no two are the same.
 //   The places are in places.mjs, one per show he likes. Never any characters.
-//   A shuffled deck of every place in every color keeps cards from repeating.
+//   Their colors are in palettes.mjs. A shuffled deck of every place in every mood keeps cards from repeating.
 import { PLACES } from './places.mjs';
-export const KINDS = ['peaks', 'leaf', 'rain', 'hills', 'edo', 'sea', 'plains', 'harbor', 'torii', 'bamboo', 'fields'];
-// name: [main hue, glow hue, strength of color]
-export const HUES = { blue: [216, 338, 1], indigo: [234, 320, 1], violet: [262, 336, 0.9], plum: [292, 20, 0.75], rose: [338, 28, 0.75], ember: [14, 42, 0.8], amber: [34, 8, 0.75], forest: [152, 60, 0.62], teal: [182, 28, 0.8], sky: [202, 344, 1] };
+import { PALETTES } from './palettes.mjs';
+export const KINDS = Object.keys(PALETTES);
 const clamp = (v, a = 0, b = 1) => v < a ? a : v > b ? b : v, mix = (a, b, t) => a + (b - a) * t;
 export const ease = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t); };
 export const mix3 = (a, b, t) => [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)];
 export function hsl(h, s, l) { h = ((h % 360) + 360) % 360; const a = s * Math.min(l, 1 - l), f = n => { const k = (n + h / 30) % 12; return 255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))); }; return [f(0), f(8), f(4)]; }
 export const hex = c => '#' + c.map(v => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, '0')).join('');
-// What John picked (Dec 28): dark only, in purple, dark blue, pink and brown.
-export const USE = ['violet', 'blue', 'plum', 'ember'];
+export const rgbOf = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 let deck = [], next = null;
 export const force = x => { next = x; };   // for previews and tests
 export function pick(rnd = Math.random) {
   if (next) { const x = next; next = null; return x; }
-  if (!deck.length) { for (const k of KINDS) for (const h of USE) deck.push([k, h, true]); for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; } }
-  const [kind, hue, dark] = deck.pop(); return { kind, hue, dark, seed: Math.floor(rnd() * 2 ** 31) };
+  if (!deck.length) { deck = KINDS.flatMap(k => PALETTES[k].map((_, mood) => [k, mood])); for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; } }
+  const [kind, mood] = deck.pop(); return { kind, mood, seed: Math.floor(rnd() * 2 ** 31) };
 }
-const lum = c => c.map(v => v / 255).map(x => x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0);
+export const lum = c => c.map(v => v / 255).map(x => x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0);
 export const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
-// Some colors are darker to the eye than others, so shift the lightness until the text on it is clear.
-const readable = (make, against, l, step, min) => { while (contrast(make(l), against) < min && l > 0.02 && l < 0.97) l += step; return make(l); };
-export function theme(name, dark) {
-  const [h, g, k] = HUES[name], c = (s, l, dh = 0) => hsl(h + dh, s * k, l);
-  const dim = c(0.5, 0.2), sky = readable(l => c(0.36, l), dim, 0.55, 0.01, 3.6);
-  return dark ? { dark, page: c(0.75, 0.075), band: c(0.6, 0.2), skyTop: sky, skyLow: readable(l => c(0.34, l), dim, 0.66, 0.01, 4.6), cloud: c(0.4, 0.76), glow: hsl(g, 0.55 * k, 0.76), far: c(0.32, 0.5), near: c(0.46, 0.2), mist: c(0.32, 0.6), rock: c(0.36, 0.3), snow: hsl(g, 0.35, 0.93), snowShade: c(0.35, 0.6), tree: c(0.6, 0.09),
-      foot: { skyTop: c(0.58, 0.16), skyLow: c(0.36, 0.4), cloud: c(0.35, 0.5), glow: hsl(g, 0.4 * k, 0.6), far: c(0.36, 0.33), near: c(0.55, 0.13), mist: c(0.36, 0.33), rock: c(0.4, 0.24), snow: hsl(g, 0.4, 0.9), snowShade: c(0.36, 0.52), tree: c(0.7, 0.055) },
-      ink: hex(c(0.75, 0.085)), soft: hex(c(0.5, 0.2)), good: hex(hsl(142, 0.85, 0.15)), bad: hex(hsl(355, 0.75, 0.27)), panel: c(0.6, 0.135), panelDeep: c(0.6, 0.095), edge: c(0.62, 0.62), line: hex(c(0.36, 0.4)), text: '#efeae4', textSoft: hex(c(0.35, 0.8)), up: '#4fe0a3', down: '#ff7f78', dot: hex(c(0.8, 0.095)), dotText: '#ffffff', chip: hex(c(0.5, 0.72)), chipText: hex(c(0.75, 0.27)), badge: hex(c(0.42, 0.32)), badgeText: hex(c(0.8, 0.85)), footText: '#efeae4' }
-    : { dark, page: c(0.7, 0.945), band: c(0.8, 0.855), skyTop: c(0.8, 0.965), skyLow: c(0.85, 0.978), cloud: [255, 255, 255], glow: hsl(g, 0.6 * k, 0.965), far: c(0.66, 0.925), near: c(0.62, 0.855), mist: c(0.85, 0.972), rock: c(0.45, 0.76), snow: [255, 255, 255], snowShade: c(0.6, 0.87), tree: c(0.38, 0.6),
-      foot: { skyTop: c(0.75, 0.9), skyLow: c(0.8, 0.95), cloud: [255, 255, 255], glow: hsl(g, 0.6 * k, 0.94), far: c(0.62, 0.85), near: c(0.52, 0.71), mist: c(0.75, 0.925), rock: c(0.42, 0.7), snow: [255, 255, 255], snowShade: c(0.55, 0.81), tree: c(0.34, 0.5) },
-      ink: hex(c(0.55, 0.15)), soft: hex(c(0.24, 0.38)), good: '#06714a', bad: '#b72b3a', panel: [255, 255, 255], panelDeep: c(0.8, 0.99), edge: c(0.75, 0.85), line: hex(c(0.6, 0.88)), text: hex(c(0.55, 0.15)), textSoft: hex(c(0.24, 0.38)), up: '#067a50', down: '#b72b3a', dot: hex(c(0.78, 0.37)), dotText: '#ffffff', chip: hex(c(0.85, 0.925)), chipText: hex(c(0.85, 0.32)), badge: hex(c(0.85, 0.925)), badgeText: hex(c(0.85, 0.32)), footText: hex(c(0.55, 0.15)) };
+const BLACK = [0, 0, 0], WHITE = [255, 255, 255];
+// Everything a card needs, from one mood of one place. Text colors follow from the sky and the panel, so they always fit.
+export function theme(kind, mood) {
+  const p = PALETTES[kind][mood], T = { dark: !p.day, stars: p.stars || 0 };
+  for (const [k, v] of Object.entries(p)) if (typeof v === 'string') T[k] = rgbOf(v); else if (Array.isArray(v)) T[k] = v.map(rgbOf);
+  T.skyTop = T.sky[0]; T.skyMid = T.sky[1]; T.skyLow = T.sky[2]; T.lamp ||= T.glow; T.leaf ||= mix3(T.far, T.near, 0.6); T.wall ||= T.far; T.water ||= [mix3(T.mist, T.skyLow, 0.5), T.near];
+  const E = T.edge, N = T.panel, night = lum(T.skyMid) < 0.12;
+  T.night = night; T.page = p.day ? mix3(T.skyMid, E, 0.25) : mix3(N, BLACK, 0.45); T.band = p.day ? mix3(E, WHITE, 0.2) : mix3(N, E, 0.28); T.panelDeep = p.day ? mix3(N, T.skyMid, 0.18) : mix3(N, BLACK, 0.3);
+  // The strip along the bottom: the same place, later in the evening.
+  T.foot = { ...T }; const dim = c => p.day ? mix3(c, T.near, 0.08) : mix3(mix3(c, BLACK, night ? 0.12 : 0.26), N, night ? 0.2 : 0.46); for (const k of Object.keys(T)) if (!['lamp', 'panel', 'edge', 'page', 'band', 'panelDeep', 'foot', 'sky', 'nebula', 'pool', 'accent', 'accent2', 'petal', 'planet', 'planet2', 'ring'].includes(k)) { const v = T[k]; if (Array.isArray(v)) T.foot[k] = Array.isArray(v[0]) ? v.map(dim) : dim(v); }
+  if (!p.day) T.foot.snow = mix3(T.snow, T.snowShade, 0.12);
+  const deep = mix3(N, BLACK, 0.5), pale = mix3(E, WHITE, 0.86);
+  Object.assign(T, night ? { ink: hex(pale), soft: hex(mix3(E, WHITE, 0.66)), good: '#74ecb4', bad: '#ffa09a' } : { ink: hex(p.day ? mix3(T.tree, [8, 20, 40], 0.65) : mix3(deep, BLACK, 0.2)), soft: hex(p.day ? mix3(T.tree, [20, 36, 60], 0.5) : mix3(N, BLACK, 0.1)), good: p.day ? '#075c3e' : '#043a22', bad: p.day ? '#9c2030' : '#5a0f1a' });
+  Object.assign(T, p.day ? { line: hex(mix3(E, WHITE, 0.55)), text: hex(mix3(T.tree, [8, 20, 40], 0.7)), textSoft: hex(mix3(T.tree, [40, 56, 80], 0.55)), up: '#067a50', down: '#b72b3a', dot: hex(mix3(T.near, BLACK, 0.25)), chip: hex(mix3(E, WHITE, 0.62)), chipText: hex(mix3(T.tree, BLACK, 0.35)), badge: hex(mix3(E, WHITE, 0.66)), badgeText: hex(mix3(T.tree, BLACK, 0.35)), footText: hex(mix3(T.tree, [8, 20, 40], 0.7)) }
+    : { line: hex(mix3(N, E, 0.38)), text: '#f3eeea', textSoft: hex(mix3(E, WHITE, 0.52)), up: '#5fe6aa', down: '#ff8a82', dot: hex(night ? mix3(N, E, 0.5) : mix3(N, BLACK, 0.25)), chip: hex(night ? mix3(N, E, 0.45) : mix3(T.skyTop, WHITE, 0.42)), chipText: hex(night ? pale : deep), badge: hex(mix3(N, E, 0.36)), badgeText: hex(pale), footText: '#f6f1ec' });
+  T.bar = parseInt(hex(p.day ? E : mix3(E, N, 0.12)).slice(1), 16);   // the bar Discord draws beside the picture
+  return T;
 }
 /* ---------- random numbers ---------- */
 export function maker(seed) {
@@ -44,18 +48,35 @@ export function maker(seed) {
 }
 /* ---------- brushes. Everything is in card pixels, inside a box ---------- */
 class Brush {
-  constructor(card, box, m) { this.p = card.px; this.W = card.W; this.H = card.H; [this.x0, this.y0, this.x1, this.y1] = box.map(Math.round); this.x0 = Math.max(0, this.x0); this.y0 = Math.max(0, this.y0); this.x1 = Math.min(this.W, this.x1); this.y1 = Math.min(this.H, this.y1); this.w = this.x1 - this.x0; this.h = this.y1 - this.y0; this.m = m; }
+  constructor(card, box, m) { this.card = card; this.p = card.px; this.W = card.W; this.H = card.H; [this.x0, this.y0, this.x1, this.y1] = box.map(Math.round); this.x0 = Math.max(0, this.x0); this.y0 = Math.max(0, this.y0); this.x1 = Math.min(this.W, this.x1); this.y1 = Math.min(this.H, this.y1); this.w = this.x1 - this.x0; this.h = this.y1 - this.y0; this.m = m; }
   dot(x, y, c, a) { if (x < this.x0 || y < this.y0 || x >= this.x1 || y >= this.y1 || a <= 0) return; const o = (y * this.W + x) * 3, p = this.p; if (a > 1) a = 1; if (c[0] > 255 || c[1] > 255 || c[2] > 255) c = [Math.min(255, c[0]), Math.min(255, c[1]), Math.min(255, c[2])]; p[o] += (c[0] - p[o]) * a; p[o + 1] += (c[1] - p[o + 1]) * a; p[o + 2] += (c[2] - p[o + 2]) * a; }
   sky(T, horizon) {
     const { n2, fbm, range } = this.m, G = 8, gw = Math.ceil(this.w / G) + 2, gh = Math.ceil(this.h / G) + 2, cl = new Float32Array(gw * gh), st = new Float32Array(gw * gh), ox = range(0, 90), oy = range(0, 90), k = G / 640;
     for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) { cl[j * gw + i] = ease(0.45, 0.78, fbm(ox + i * k * 2.2, oy + j * k * 6.5, 5)); const v = j * G / (this.h * horizon); st[j * gw + i] = ease(0.52, 0.74, fbm(oy + i * k * 1.9 + j * k * 1.5, ox + j * k * 21, 4)) * Math.exp(-(((v - 0.86) / 0.24) ** 2)); }
     for (let y = 0; y < this.h; y++) {
-      const t = clamp(y / (this.h * horizon)), base = mix3(T.skyTop, T.skyLow, t * t), gy = y / G, j = gy | 0, fy = gy - j;
+      const t = clamp(y / (this.h * horizon)), base = t < 0.55 ? mix3(T.skyTop, T.skyMid, ease(0, 0.55, t)) : mix3(T.skyMid, T.skyLow, ease(0.55, 1.05, t)), gy = y / G, j = gy | 0, fy = gy - j;
       for (let x = 0; x < this.w; x++) {
-        const gx = x / G, i = gx | 0, fx = gx - i, q = j * gw + i, s = f => mix(mix(f[q], f[q + 1], fx), mix(f[q + gw], f[q + gw + 1], fx), fy), a = s(cl) * 0.34, b = s(st) * 0.6, o = ((y + this.y0) * this.W + x + this.x0) * 3, d = (((x * 73) ^ (y * 151)) % 7) / 7 - 0.43;   // a little grain, so the soft colors do not show steps
+        const gx = x / G, i = gx | 0, fx = gx - i, q = j * gw + i, s = f => mix(mix(f[q], f[q + 1], fx), mix(f[q + gw], f[q + gw + 1], fx), fy), a = s(cl) * 0.34, b = s(st) * (T.nebula ? 0.08 : 0.6), o = ((y + this.y0) * this.W + x + this.x0) * 3, d = (((x * 73) ^ (y * 151)) % 7) / 7 - 0.43;   // a little grain, so the soft colors do not show steps
         for (let c = 0; c < 3; c++) { let v = base[c]; v += (T.cloud[c] - v) * a; v += (T.glow[c] - v) * b; this.p[o + c] = clamp(v + d, 0, 255); }
       }
     }
+  }
+  stars(n, T, low = 1) {
+    const { range, rnd, fbm } = this.m, s = range(0, 99);
+    if (T.nebula) for (let y = 0; y < this.h; y += 2) for (let x = 0; x < this.w; x += 2) {
+      const u = x / this.w, v = y / this.w, band = Math.exp(-(((v - 0.1 - u * 0.22) / 0.17) ** 2)), f = fbm(s + u * 3.4, s + v * 4.2 + u, 4), g = fbm(s + 30 + u * 5, s + v * 6, 4), a = band * ease(0.36, 0.72, f) * 0.72, c = mix3(T.nebula[0], T.nebula[1], ease(0.35, 0.65, g)), hot = band * ease(0.58, 0.8, f) * 0.35;
+      for (let k = 0; k < 4; k++) { this.dot(x + (k & 1) + this.x0, y + (k >> 1) + this.y0, c, a); if (hot > 0.01) this.dot(x + (k & 1) + this.x0, y + (k >> 1) + this.y0, T.glow, hot); }
+    }
+    n = Math.round(n * this.h / 620); for (let i = 0; i < n; i++) { const x = this.x0 + range(0, this.w), v = Math.pow(rnd(), 1.15) * low, y = this.y0 + v * this.h, big = rnd() < 0.05, a = range(0.25, 0.95) * (1 - v * 0.6); if (big) this.disc(x, y, range(1.2, 1.9), T.snow, { glow: 3, alpha: a }); else this.disc(x, y, range(0.45, 0.95), T.snow, { alpha: a }); }
+  }
+  keep(x, y, r) { (this.card.keep ||= []).push([x, y, r]); }   // calm() leaves this spot alone
+  // A round world lit from the upper left, with bands and an optional ring.
+  world(cx, cy, r, c1, c2, T, ring = null) {
+    this.keep(cx, cy, r * (ring ? 1.5 : 1));
+    const { fbm } = this.m, s = this.m.range(0, 99), tilt = -0.32, half = front => { if (ring) for (let k = 0; k < 2600; k++) { const t = k / 1300 * Math.PI; if ((Math.sin(t) > 0) !== front) continue; for (let q = 0; q < 7; q++) { const R = r * (1.45 + q * 0.075), X = Math.cos(t) * R, Y = Math.sin(t) * R * 0.24; this.dot(Math.round(cx + X * Math.cos(tilt) - Y * Math.sin(tilt)), Math.round(cy + X * Math.sin(tilt) + Y * Math.cos(tilt)), ring, q === 3 ? 0.12 : 0.42); } } };
+    this.disc(cx, cy, r, mix3(c1, WHITE, 0.3), { glow: 0.5, alpha: 0.5 }); half(false);
+    for (let y = Math.floor(cy - r - 1); y <= cy + r + 1; y++) for (let x = Math.floor(cx - r - 1); x <= cx + r + 1; x++) { const u = (x - cx) / r, v = (y - cy) / r, d = Math.hypot(u, v), a = clamp((1 - d) * r + 0.5); if (a <= 0) continue; const z = Math.sqrt(Math.max(0, 1 - d * d)), lit = clamp(-u * 0.55 - v * 0.5 + z * 0.62 + 0.12), w = fbm(s + (u * 0.4 + v * 0.1) * 2, s + (v + u * 0.32) * 5.5, 4); this.dot(x, y, mix3(mix3(T.near, BLACK, 0.2), mix3(c1, c2, ease(0.35, 0.65, w)), 0.12 + 0.88 * lit), a); }
+    half(true);
   }
   // top(x): height of the skyline in this box. The shape fades into mist below.
   shape(top, color, mist, depth, { rough = 0.07, keep = 0.12, alpha = 1, soft = 1 } = {}) {
@@ -109,17 +130,17 @@ class Brush {
 export const roof = (b, x, y, w, h, c, a) => { b.poly([[x - w * 0.62, y], [x - w * 0.5, y - h * 0.16], [x - w * 0.24, y - h * 0.72], [x - w * 0.2, y - h], [x + w * 0.2, y - h], [x + w * 0.24, y - h * 0.72], [x + w * 0.5, y - h * 0.16], [x + w * 0.62, y], [x + w * 0.5, y + h * 0.1], [x - w * 0.5, y + h * 0.1]], c, a); };
 export const pagoda = (b, x, y, w, tiers, c, a) => { let q = w, t = y; for (let i = 0; i < tiers; i++) { const h = q * 0.3; b.poly([[x - q * 0.34, t], [x - q * 0.34, t - h * 1.3], [x + q * 0.34, t - h * 1.3], [x + q * 0.34, t]], c, a); roof(b, x, t - h, q, h * 0.9, c, a); t -= h * 1.75; q *= 0.84; } b.poly([[x - 1.6, t], [x - 0.6, t - w * 0.42], [x + 0.6, t - w * 0.42], [x + 1.6, t]], c, a); };
 export const torii = (b, x, y, w, c, a) => { const h = w * 0.86; b.poly([[x - w * 0.62, y - h], [x - w * 0.6, y - h * 1.09], [x, y - h * 1.03], [x + w * 0.6, y - h * 1.09], [x + w * 0.62, y - h], [x, y - h * 0.94]], c, a); b.poly([[x - w * 0.48, y - h * 0.76], [x + w * 0.48, y - h * 0.76], [x + w * 0.48, y - h * 0.68], [x - w * 0.48, y - h * 0.68]], c, a); for (const s of [-1, 1]) b.poly([[x + s * w * 0.35 - w * 0.035, y - h * 0.96], [x + s * w * 0.35 + w * 0.035, y - h * 0.96], [x + s * w * 0.4 + w * 0.045, y], [x + s * w * 0.4 - w * 0.045, y]], c, a); };
-export const ship = (b, x, y, w, c, a) => { b.poly([[x - w * 0.5, y - w * 0.13], [x + w * 0.56, y - w * 0.19], [x + w * 0.36, y], [x - w * 0.36, y]], c, a); for (const [dx, h, sw] of [[-0.24, 0.62, 0.2], [0.05, 0.82, 0.26], [0.31, 0.56, 0.17]]) { b.poly([[x + dx * w - 1, y - w * 0.1], [x + dx * w - 1, y - h * w], [x + dx * w + 1, y - h * w], [x + dx * w + 1, y - w * 0.1]], c, a); for (const [f, g] of [[0.27, 0.56], [0.6, 0.92]]) b.poly([[x + (dx - sw * 0.5) * w, y - h * w * f], [x + (dx - sw * 0.38) * w, y - h * w * g], [x + (dx + sw * 0.38) * w, y - h * w * g], [x + (dx + sw * 0.62) * w, y - h * w * (f + g) / 2], [x + (dx + sw * 0.5) * w, y - h * w * f]], c, a); } };
+export const ship = (b, x, y, w, c, a, sail = c) => { b.poly([[x - w * 0.5, y - w * 0.13], [x + w * 0.56, y - w * 0.19], [x + w * 0.36, y], [x - w * 0.36, y]], c, a); for (const [dx, h, sw] of [[-0.24, 0.62, 0.2], [0.05, 0.82, 0.26], [0.31, 0.56, 0.17]]) { b.poly([[x + dx * w - 1, y - w * 0.1], [x + dx * w - 1, y - h * w], [x + dx * w + 1, y - h * w], [x + dx * w + 1, y - w * 0.1]], c, a); for (const [f, g] of [[0.27, 0.56], [0.6, 0.92]]) b.poly([[x + (dx - sw * 0.5) * w, y - h * w * f], [x + (dx - sw * 0.38) * w, y - h * w * g], [x + (dx + sw * 0.38) * w, y - h * w * g], [x + (dx + sw * 0.62) * w, y - h * w * (f + g) / 2], [x + (dx + sw * 0.5) * w, y - h * w * f]], sail, a); } };
 export const wheel = (b, x, y, r, c, a) => { for (let k = 0; k < 720; k++) { const t = k / 360 * Math.PI; for (const [q, s] of [[r, 1], [r * 0.93, 0.6]]) for (let d = -1; d <= 1; d++) b.dot(Math.round(x + Math.cos(t) * (q + d * 0.6)), Math.round(y + Math.sin(t) * (q + d * 0.6)), c, a * s * 0.55); } for (let k = 0; k < 12; k++) { const t = k / 6 * Math.PI, dx = Math.cos(t), dy = Math.sin(t); b.poly([[x - dy * 0.7, y + dx * 0.7], [x + dy * 0.7, y - dx * 0.7], [x + dx * r + dy * 0.7, y + dy * r - dx * 0.7], [x + dx * r - dy * 0.7, y + dy * r + dx * 0.7]], c, a * 0.6); b.disc(x + dx * r, y + dy * r, r * 0.065, c, { alpha: a }); } b.poly([[x, y - 2], [x - r * 0.5, y + r * 1.3], [x - r * 0.42, y + r * 1.3], [x, y + 6], [x + r * 0.42, y + r * 1.3], [x + r * 0.5, y + r * 1.3]], c, a); };
 
-export function water(b, at, T) { const { n2, range } = b.m, s = range(0, 99), y0 = Math.floor(at * b.h); for (let y = y0; y < b.h; y++) { const t = (y - y0) / (b.h - y0), base = mix3(mix3(T.mist, T.skyLow, 0.5), mix3(T.far, T.near, 0.3), Math.sqrt(t)); for (let x = 0; x < b.w; x++) { const g = ease(0.66, 0.9, n2(s + x / (14 + 60 * t), s + y / (1.6 + 3 * t))) * (0.45 - 0.2 * t), o = ((y + b.y0) * b.W + x + b.x0) * 3; for (let c = 0; c < 3; c++) b.p[o + c] = clamp(mix(base[c], T.glow[c], g), 0, 255); } } }
+export function water(b, at, T) { const { n2, range } = b.m, s = range(0, 99), y0 = Math.floor(at * b.h); for (let y = y0; y < b.h; y++) { const t = (y - y0) / (b.h - y0), base = mix3(T.water[0], T.water[1], Math.sqrt(t) * 0.9); for (let x = 0; x < b.w; x++) { const g = ease(0.66, 0.9, n2(s + x / (14 + 60 * t), s + y / (1.6 + 3 * t))) * (0.45 - 0.2 * t), o = ((y + b.y0) * b.W + x + b.x0) * 3; for (let c = 0; c < 3; c++) b.p[o + c] = clamp(mix(base[c], T.glow[c], g), 0, 255); } } }
 export function specks(b, n, color, size, alpha) { const { range } = b.m; for (let i = 0; i < n; i++) { const x = b.x0 + range(0, b.w), y = b.y0 + range(0, b.h), r = range(size * 0.5, size), t = range(0, 3.1), c = Math.cos(t), s = Math.sin(t); b.poly([[x + c * r, y + s * r], [x - s * r * 0.42, y + c * r * 0.42], [x - c * r, y - s * r], [x + s * r * 0.42, y - c * r * 0.42]], color, alpha * range(0.4, 1)); } }
 
 // low: the strip along the bottom of a card. Everything else is the open sky above the panel.
 export function paint(card, box, T, kind, m, { low = false } = {}) {
   const b = new Brush(card, box, m), { rnd, range } = m, flip = m.flip ??= rnd() < 0.5, U = Math.min(b.w, 1280) / 1280, mid = mix3(T.far, T.near, 0.42);
-  const c = { b, T, U, mid, range, rnd, x: u => b.x0 + (flip ? 1 - u : u) * b.w, y: v => b.y0 + v * b.h, far: t => mix3(T.far, T.near, t * 0.62), near: t => mix3(T.far, T.near, t), dark: t => mix3(T.near, T.tree, t) };
-  b.sky(T, low ? 0.62 : 0.84);
+  const c = { b, T, U, mid, range, rnd, x: u => b.x0 + (flip ? 1 - u : u) * b.w, y: v => b.y0 + v * b.h, far: t => mix3(T.far, T.near, t * 0.62), near: t => mix3(T.far, T.near, t), of: (name, haze = 0) => mix3(T[name], T.mist, haze), shade: (name, t) => mix3(T[name], T.tree, t), dark: t => mix3(T.near, T.tree, t) };
+  b.sky(T, low ? 0.62 : 0.84); if (T.stars) b.stars(T.stars, T, low ? 0.5 : 0.8);
   if (PLACES[kind]) return PLACES[kind][low ? 'foot' : 'top'](c);
   // peaks: John's own sample, misty ridges and a snowy mountain
   if (low) {

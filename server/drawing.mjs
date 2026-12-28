@@ -10,7 +10,7 @@ export const drawInBackground = (on = true) => cards.setLater(on);
 function start() {
   worker = new Worker(new URL('./drawing-worker.mjs', import.meta.url));
   const w = worker, lost = e => { if (worker === w) worker = null; for (const [k, x] of waiting) if (x.w === w) { waiting.delete(k); x.no(e instanceof Error ? e : new Error('the drawing thread stopped')); } };
-  w.on('message', m => { const x = waiting.get(m.id); if (!x) return; waiting.delete(m.id); m.error ? x.no(new Error(m.error)) : x.ok([m.out].flat().map(b => Buffer.from(b))); });
+  w.on('message', m => { const x = waiting.get(m.id); if (!x) return; waiting.delete(m.id); m.error ? x.no(new Error(m.error)) : x.ok(m.out.map((b, k) => cards.setBar(Buffer.from(b), m.bars[k]))); });
   w.on('error', lost); w.on('exit', lost); w.unref();   // after the listeners, which would hold the program open again
 }
 const ask = o => new Promise((ok, no) => {

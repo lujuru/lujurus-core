@@ -3,7 +3,7 @@
 // HQ or name it: the pictures say "Paper desk" and nothing else.
 import { bot, cards } from './bots.mjs';
 import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart, exitRules } from './desk.mjs';
-import { tradeCard, dailyCard, signalCard, sheet, money, signed } from './cards.mjs';
+import { barOf, tradeCard, dailyCard, signalCard, sheet, money, signed } from './cards.mjs';
 import { startAftermath } from './aftermath.mjs';
 import { startStudy, report } from './study.mjs';
 import { keep, backfill } from './posts.mjs';
@@ -37,19 +37,19 @@ const usd = n => (n < 0 ? '-$' : '$') + Math.abs(n).toFixed(2);
 // Link buttons open the chart and the coin's page. Nothing links to HQ.
 export const copyButton = token => ({ type: 2, style: 1, label: 'Copy address', custom_id: 'copy:' + token });
 const CHART = { solana: 'solana', bsc: 'bsc', base: 'base', robinhood: 'robinhood', ethereum: 'ethereum' };
-function coinBits(chain, token, color) {
+function coinBits(chain, token) {
   const chart = `https://dexscreener.com/${CHART[chain] || chain}/${token}`;
   const btn = [copyButton(token), { type: 2, style: 5, label: 'Chart', url: chart }];
   if (chain === 'solana') btn.push({ type: 2, style: 5, label: 'Solscan', url: `https://solscan.io/token/${token}` });
   if (chain === 'solana' && /pump$/i.test(token)) btn.push({ type: 2, style: 5, label: 'pump.fun', url: `https://pump.fun/coin/${token}` });
-  return { chain, token, embed: { description: '```\n' + token + '\n```', color }, components: [{ type: 1, components: btn }] };
+  return { chain, token, embed: {}, components: [{ type: 1, components: btn }] };
 }
 async function send(msg, png, filename, to = alertSettings().channelId) {
   if (!token) throw new Error('DISCORD_TOKEN is not set on the server');
   const fd = new FormData();
   // png: one picture, or a list for a report that needs several.
   const files = await drawn(png), name = k => asFile(files[k], k ? `${k + 1}-${filename}` : filename).name;
-  const embeds = files.length ? files.map((_, k) => ({ ...(k ? { color: msg.embed?.color } : msg.embed), image: { url: 'attachment://' + name(k) } })) : [msg.embed || {}];
+  const embeds = files.length ? files.map((_, k) => ({ ...(k ? {} : msg.embed), color: barOf(files[k]), image: { url: 'attachment://' + name(k) } })) : [msg.embed || {}];
   fd.append('payload_json', JSON.stringify({ content: msg.content || '', embeds, components: msg.components || [], allowed_mentions: { parse: [], users: msg.ping ? [msg.ping] : [] }, attachments: files.map((_, k) => ({ id: k, filename: name(k), description: (msg.alts?.[k] ?? (k ? undefined : msg.alt))?.slice(0, 1000) })) }));
   files.forEach((f, k) => fd.append(`files[${k}]`, new Blob([f], { type: asFile(f, '').type }), name(k)));
   const r = await fetch(`${API}/channels/${to}/messages`, { method: 'POST', headers: { Authorization: 'Bot ' + token, 'User-Agent': 'DiscordBot (paper-desk, 1.0)' }, body: fd, signal: AbortSignal.timeout(15000) });

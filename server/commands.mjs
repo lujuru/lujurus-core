@@ -11,7 +11,7 @@ import { drawn } from './drawing.mjs';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { db, kv, settings, laneStats, LANES, pairs, CHAINS, OLD_MAX_DAYS, etStamp } from './desk.mjs';
-import { positionCard, coinLabel, sheet, colors as C, sinceText, signed, pct, short, money } from './cards.mjs';
+import { barOf, positionCard, coinLabel, sheet, colors as C, sinceText, signed, pct, short, money } from './cards.mjs';
 import { positionOut, DESK_BOTS } from './bridge.mjs';
 import { bot, cards } from './bots.mjs';
 import { buying, buyingBlocks, buyingText } from './buying.mjs';
@@ -205,7 +205,7 @@ const HEADERS = { 'User-Agent': 'DiscordBot (https://github.com/lujuru/lujurus-c
 const wait = ms => new Promise(r => setTimeout(r, ms));
 async function fill(i, message, tries = 4) {
   const { alt, color, components = [], content = '' } = message, files = (await drawn(message.files)).slice(0, 10), name = k => asFile(files[k], `card-${k}.png`).name;
-  const json = JSON.stringify({ content, components, allowed_mentions: { parse: [] }, embeds: files.map((_, k) => ({ color, image: { url: 'attachment://' + name(k) } })), attachments: files.map((_, k) => ({ id: k, filename: name(k), description: k ? undefined : clip(alt, 1000) })) });
+  const json = JSON.stringify({ content, components, allowed_mentions: { parse: [] }, embeds: files.map((f, k) => ({ color: barOf(f), image: { url: 'attachment://' + name(k) } })), attachments: files.map((_, k) => ({ id: k, filename: name(k), description: k ? undefined : clip(alt, 1000) })) });
   for (let n = 1; ; n++) {
     let send = json, headers = { ...HEADERS, 'Content-Type': 'application/json' };
     if (files.length) { send = new FormData(); send.append('payload_json', json); files.forEach((f, k) => send.append(`files[${k}]`, new Blob([f], { type: asFile(f, '').type }), name(k))); headers = HEADERS; }
