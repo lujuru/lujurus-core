@@ -19,10 +19,10 @@ import crypto from 'node:crypto';
 export const DEFAULTS = {
   chains: ['solana'],
   startBalance: 1000,
-  positionPct: 4, maxPositionUsd: 80, maxOpen: 5,
+  positionPct: 4, maxPositionUsd: 80, maxOpen: 12,
   minLiquidity: 8000, minMcap: 10000, maxMcap: 8000000, minAgeMin: 15, maxAgeHours: 96,
   maxRunPct: 140,            // how far above its 60-minute low a coin may already be
-  stopLossPct: 15, tp1Pct: 35, tp1SellPct: 50, trailPct: 20, timeStopMin: 60, maxHoldHours: 24,
+  stopLossPct: 15, tp1Pct: 35, tp1SellPct: 50, trailPct: 20, timeStopMin: 2880, maxHoldHours: 336,
   adaptiveSizing: true, minScore: 62, requireChart: true, requireSafety: true, cooldownHours: 12, dailyLossPct: 12,
   feePct: 1, slipPct: 0.5, learning: true, benchLosers: true,
   lanes: { main: true, runner: true, revival: true, early: true, momentum: true, random: true },
@@ -32,14 +32,14 @@ const RULES = {
   startBalance: [100, 1e6], positionPct: [0.5, 25], maxPositionUsd: [1, 250], maxOpen: [1, 20],
   minLiquidity: [1000, 1e7], minMcap: [1000, 1e9], maxMcap: [1e4, 1e11], minAgeMin: [0, 1440], maxAgeHours: [1, 24 * 90],
   maxRunPct: [10, 2000], stopLossPct: [3, 60], tp1Pct: [5, 500], tp1SellPct: [10, 100], trailPct: [3, 60],
-  timeStopMin: [10, 1440], maxHoldHours: [1, 168], minScore: [30, 95], cooldownHours: [0, 168], dailyLossPct: [2, 100],
+  timeStopMin: [10, 10080], maxHoldHours: [1, 1440], minScore: [30, 95], cooldownHours: [0, 168], dailyLossPct: [2, 100],
   feePct: [0, 5], slipPct: [0, 5],
 };
 const BOOLS = ['adaptiveSizing', 'requireChart', 'requireSafety', 'learning', 'benchLosers'];
 // The lanes. Each judges the Analyst's work its own way; Risk applies the same limits to all.
 export const LANES = {
   main: { name: 'Main', does: 'Buys what the Analyst calls BUY: a setup, a clean safety check and a score over your minimum.' },
-  runner: { name: 'Runner', does: 'Buys what Main buys but holds up to 14 days: sells a quarter at +100%, then trails 35% under the peak. Tests if holding longer pays.' },
+  runner: { name: 'Runner', does: 'Buys what Main buys but holds up to 30 days: sells a quarter at +100%, then trails 35% under the peak. Tests if holding longer pays.' },
   revival: { name: 'Revival', does: 'Coins too old for Main, up to 60 days, that wake up again: volume at least 3 times normal, price up, buyers ahead. Same score and safety bar as Main, held like Runner.' },
   early: { name: 'Early', does: 'Gets in young: pools under 6 hours and under $300k market cap, no insiders, top 10 wallets under 30%, buyers ahead, not yet run far.' },
   momentum: { name: 'Momentum', does: 'Rides moves already happening: up 25%+ in an hour, trend up, volume speeding up, still under your chase limit.' },
@@ -47,7 +47,7 @@ export const LANES = {
 };
 // How each lane gets out. Every lane uses the exit settings except Runner, which tests longer holds on Main's coins.
 //   trailFrom   once the peak is this far up, the stop follows the peak even before the first part-sale
-const RUNNER = { tp1Pct: 100, tp1SellPct: 25, trailPct: 35, trailFrom: 50, timeStopMin: 24 * 60, maxHoldHours: 14 * 24, maxOpen: 20 };
+const RUNNER = { tp1Pct: 100, tp1SellPct: 25, trailPct: 35, trailFrom: 50, timeStopMin: 3 * 1440, maxHoldHours: 30 * 24, maxOpen: 20 };
 export const exitRules = (laneId, s) => laneId === 'runner' ? { ...s, ...RUNNER } : laneId === 'revival' ? { ...s, ...RUNNER, maxOpen: 10 } : s;
 // Old coins (past maxAgeHours) belong to Revival alone. Their decisions carry "old":true and are kept out of the
 // Random control and of what the Brain learns, so Main's results stay comparable.
@@ -95,6 +95,13 @@ export function openDesk(dataDir) {
     CREATE INDEX IF NOT EXISTS o_position ON orders (position_id, side);
     CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, bot TEXT, kind TEXT, text TEXT, ref TEXT);`);
   try { db.exec('ALTER TABLE decisions ADD COLUMN lanes TEXT'); } catch { /* already there */ }
+  for (const c of ['health REAL', 'health_at INTEGER', 'mood TEXT', 'health_why TEXT']) try { db.exec('ALTER TABLE positions ADD COLUMN ' + c); } catch { /* already there */ }
+  // Dec 28: John wants coins held for days or weeks. Saved settings still at the old defaults move to the new ones, once.
+  if (!kv.get('longer-holds', false)) {
+    const s = kv.get('settings', null), old = { maxHoldHours: 24, timeStopMin: 60, maxOpen: 5 };
+    if (s) { for (const [k, v] of Object.entries(old)) if (s[k] === v) s[k] = DEFAULTS[k]; kv.set('settings', s); }
+    kv.set('longer-holds', true);
+  }
   return db;
 }
 
@@ -134,7 +141,7 @@ export function saveSettings(input) {
   return { ok: true, settings: out, version: version(out), changed };
 }
 export function version(s = settings()) {
-  const pick = Object.fromEntries(STRATEGY.map(k => [k, s[k]]));
+  const pick = { rules: 2, ...Object.fromEntries(STRATEGY.map(k => [k, s[k]])) };   // rules: raised when the way it sells changes
   return 'v' + crypto.createHash('sha1').update(JSON.stringify(pick)).digest('hex').slice(0, 6);
 }
 // The desk is running unless John stopped it. Each bot also has its own pause on the Bots tab.

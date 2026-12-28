@@ -9,6 +9,7 @@
 //             the numbers recover. It never benches every setup.
 //   Reviews   which rejections saved money, which ones missed winners, and lessons written in plain words.
 import { bot, post } from './bots.mjs';
+import { tradeLessons } from './hold.mjs';
 import { db, kv, settings, running, log, pairs, matchesPool, REVIEWABLE, buckets, BUCKET_LABEL, NOT_OLD } from './desk.mjs';
 
 const ROUND = 60e3, LEARN_EVERY = 10 * 60e3, NEED = 40, K = 25, MIN_N = 8;
@@ -99,7 +100,7 @@ function learn(quiet) {
   const lessons = table.filter(x => x.n >= 15 && n >= NEED && Math.abs(x.winRate - p) >= 0.06).sort((a, b) => Math.abs(b.winRate - p) * Math.sqrt(b.n) - Math.abs(a.winRate - p) * Math.sqrt(a.n)).slice(0, 8)
     .map(x => ({ good: x.winRate > p, text: `${x.label}: ${x.value} won ${Math.round(x.winRate * 100)}% of ${x.n} coins, against ${Math.round(p * 100)}% overall.` }));
   for (const k of benched) lessons.unshift({ good: false, text: `${k} setups are benched: about ${setups[k].expectancy.toFixed(1)}% per trade after costs over ${setups[k].n} coins.` });
-  const prev = kv.get('brain', {});
+  const prev = kv.get('brain', {}), t = tradeLessons(); kv.set('trade-lessons', t);   // and from what the desk really bought and sold
   const brain = { at: Date.now(), ready: n >= NEED, samples: n, need: NEED, winRate: p, expectancy: overall, breakeven: (s.stopLossPct + fee) / (s.tp1Pct + s.stopLossPct), weights, table, setups, benched, verdicts, missed, dodged, lessons };
   kv.set('brain', brain);
   if (!quiet && brain.ready && !prev.ready) log('brain', 'lesson', `The Brain has ${n} finished outcomes and now adjusts the Analyst's scores.`);

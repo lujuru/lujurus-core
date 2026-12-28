@@ -99,7 +99,7 @@ function brainOut() {
   const b = kv.get('brain', {}), s = settings();
   const laneCompare = Object.keys(LANES).map(id => ({ id, name: LANES[id].name, ...laneStats(id) }));
   const versions = db.prepare("SELECT version, lane, COUNT(*) n, SUM(CASE WHEN pnl_usd > 0 THEN 1 ELSE 0 END) w, SUM(pnl_usd) pnl FROM positions WHERE status = 'closed' GROUP BY version, lane ORDER BY MAX(closed_at) DESC LIMIT 30").all();
-  return { ...b, audit: audit(7), laneCompare, versions, current: version(s), settings: { stopLossPct: s.stopLossPct, tp1Pct: s.tp1Pct, feePct: s.feePct, slipPct: s.slipPct } };
+  return { ...b, trades: kv.get('trade-lessons', null), audit: audit(7), laneCompare, versions, current: version(s), settings: { stopLossPct: s.stopLossPct, tp1Pct: s.tp1Pct, feePct: s.feePct, slipPct: s.slipPct } };
 }
 
 function reset(what) {

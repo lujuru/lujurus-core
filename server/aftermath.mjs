@@ -4,10 +4,11 @@
 // Prices are 15-minute closes with at least $500 traded, so one odd trade does not count as a peak. It changes no setting.
 import { db, kv, get, settings, exitRules, CHAINS, sameAddress } from './desk.mjs';
 import { decide } from './manager.mjs';
+import { tradeLessons } from './hold.mjs';
 import { sheet, coinLabel, colors as C, pct } from './cards.mjs';
 
 const DAY = 864e5, FOLLOW = 7 * DAY, STEP = 15 * 60e3, MIN_VOL = 500, ENOUGH = 30;
-export const PLANS = [['now', 'Your current rules', s => s], ['wide', 'Wider stop (25%)', s => ({ ...s, stopLossPct: 25 })],
+export const PLANS = [['now', 'Your exit settings', s => s], ['wide', 'Wider stop (25%)', s => ({ ...s, stopLossPct: 25 })],
   ['patient', 'More patient', s => ({ ...s, tp1Pct: 60, tp1SellPct: 33, trailPct: 30, timeStopMin: 240, maxHoldHours: 72 })], ['runner', 'Runner rules', s => exitRules('runner', s)]];
 const table = () => db.exec('CREATE TABLE IF NOT EXISTS after_sale (position_id INTEGER PRIMARY KEY, sold REAL, high REAL, high_at INTEGER, low REAL, last REAL, trades INTEGER, plans TEXT, checked INTEGER, tries INTEGER DEFAULT 0)');
 
@@ -62,7 +63,7 @@ export async function step(now = Date.now()) {
 }
 
 const mean = a => a.reduce((x, y) => x + y, 0) / (a.length || 1);
-const WHY = { STOP_LOSS: 'Stop loss', TIME_STOP: 'Went nowhere', TRAILING_STOP: 'Trailing stop', BREAKEVEN_STOP: 'Break-even stop', LIQUIDITY_PULLED: 'Liquidity pulled', MAX_HOLD: 'Held too long' };
+const WHY = { STOP_LOSS: 'Stop loss', TIME_STOP: 'Went nowhere', TRAILING_STOP: 'Trailing stop', BREAKEVEN_STOP: 'Break-even stop', LIQUIDITY_PULLED: 'Liquidity pulled', MAX_HOLD: 'Held too long', TURNED_WEAK: 'Turned weak' };
 export function findings() {
   table();
   const rows = db.prepare(`SELECT p.id, p.lane, p.symbol, p.name, p.chain, p.token, p.opened_at, p.closed_at, p.exit_reason, p.pnl_usd, p.cost_usd, a.* FROM positions p JOIN after_sale a ON a.position_id = p.id WHERE p.status = 'closed' AND a.checked IS NOT NULL ORDER BY p.closed_at`).all();
@@ -83,13 +84,14 @@ const tone = v => v > 0 ? C.up : v < 0 ? C.down : C.ink2;
 export function soldCards(f = findings()) {
   const n = f.coins.length, over = x => f.coins.filter(c => c.up >= x).length;
   if (!n) return sheet({ kicker: 'After the sale', title: 'Still collecting prices', sub: `${f.total} closed trades to go back over. This fills in on its own.` });
-  const ran = f.coins.filter(c => c.up >= 20).slice(0, 8);
+  const ran = f.coins.filter(c => c.up >= 20).slice(0, 8), t = tradeLessons();
   return sheet({ kicker: 'After the sale', title: over(20) ? `${over(20)} of ${n} coins went up 20% or more after being sold` : `None of ${n} coins went up 20% after being sold`, sub: `Highest price within 7 days of the sale. ${f.checked} of ${f.total} closed trades checked so far.`, foot: 'Paper trades · 15-minute prices · nobody sells at the exact top', blocks: [
     { facts: [['Up 50% or more', `${over(50)} of ${n}`], ['Doubled or more', `${over(100)} of ${n}`], ['Up 10x or more', `${over(900)} of ${n}`], ['Never rose above sale', `${f.coins.filter(c => !(c.up > 0)).length} of ${n}`]] },
     ran.length && { head: 'Biggest runs after selling' }, ran.length && { rows: ran.map(c => [coinLabel(c), pct(c.up, 0), C.up, `Trade made ${pct(c.pnl_usd / c.cost_usd * 100)} · sold: ${(WHY[c.exit_reason] || 'closed').toLowerCase()} · peak ${((c.high_at - c.closed_at) / 3600e3).toFixed(1)} h later`]) },
     f.reasons.length && { head: 'Rose 50% or more, by why it sold' }, f.reasons.length && { rows: f.reasons.map(x => [WHY[x.k] || x.k, `${x.ran} of ${x.n}`]) },
     { head: 'The same buys with other selling rules' }, f.tests ? { rows: f.plans.map(p => [p.name, pct(p.avg) + ' a trade', tone(p.avg)]) } : null,
-    { text: !f.tests ? 'Needs trades at least 2 days old.' : f.tests < ENOUGH ? `Only ${f.tests} buys so far. ${ENOUGH} are needed before this means much.` : f.better ? `${f.better.name} beat your current rules in both the older and the newer half of ${f.tests} buys.` : `No other plan beat your current rules in both halves of ${f.tests} buys.`, font: 'sans16' }] });
+    { text: !f.tests ? 'Needs trades at least 2 days old.' : f.tests < ENOUGH ? `Only ${f.tests} buys so far. ${ENOUGH} are needed before this means much.` : f.better ? `${f.better.name} beat your exit settings in both the older and the newer half of ${f.tests} buys.` : `No other plan beat your exit settings in both halves of ${f.tests} buys.`, font: 'sans16' },
+    { head: 'What its own trades taught it' }, t.lessons.length ? { list: t.lessons.map(x => x.text) } : null, { text: t.n < t.need ? `${t.n} coins bought and sold so far. It starts adjusting after ${t.need}.` : `From ${t.n} coins bought and sold, ${t.won} made money. These add or take points when it buys and when it decides to hold.`, font: 'sans16' }] });
 }
 
 export function startAftermath({ post }) {

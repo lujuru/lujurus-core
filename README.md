@@ -17,7 +17,7 @@ Code for John's own server (Oracle Cloud Always Free: 4 Arm cores, 24 GB memory,
 ## Discord channels
 - `server/channels.mjs` makes categories and channels, and moves channels, with the bot's own token. Add a job to `JOBS` and push; the server runs it once within about 3 minutes. The bot's role needs Manage Channels.
 - `wins` gets a call the moment a lane buys a coin (once per coin, not for the Random lane), and a copy of every sale card where the whole trade closed with a profit. All cards still go to the alert channel.
-- Pings go to the server's owner (rules above `buyPing` in `server/alerts.mjs`): every call in `wins`, with how similar past coins did, and a trade that closed with $10 or more.
+- Pings go to the server's owner (rules above `buyPing` in `server/alerts.mjs`): every call in `wins`, with how similar past coins did, and every card of a trade that closed with a profit.
 - New channels copy the alert channel's permissions.
 - It never deletes or renames. If a job cannot finish, it says why once in the alert channel and keeps trying.
 
@@ -33,6 +33,6 @@ Code for John's own server (Oracle Cloud Always Free: 4 Arm cores, 24 GB memory,
 - On start the server saves that address on the bot and adds the commands. To add one, extend `COMMANDS` and `answer`.
 
 ## Trade lanes
-- `LANES` and `exitRules` in `server/desk.mjs`. Main, Early and Momentum use the exits in settings. Runner buys what Main buys and holds longer. Revival buys coins past Main's age limit (up to 60 days) when they wake up, and holds like Runner. Random is the control.
+- `LANES` and `exitRules` in `server/desk.mjs`. Main, Early and Momentum use the exits in settings. `server/hold.mjs` judges every open coin every 5 minutes on pool, buyers, activity, safety and story, never on price. Strong coins skip the "went nowhere" limit and get a 30% stop; weak ones are sold once they lose money. It also turns the desk's own closed trades into score points (after 20 coins, at most 8 either way). Runner buys what Main buys and holds longer. Revival buys coins past Main's age limit (up to 60 days) when they wake up, and holds like Runner. Random is the control.
 - Decisions on older coins carry `"old":true` and stay out of the Random control and the Brain, so Main's results stay comparable.
 - `server/test/together.test.mjs` runs every bot, HQ's data, the Discord cards and the commands on one made-up market.

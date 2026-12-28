@@ -31,7 +31,7 @@ test('Runner is on by default, even with lanes saved before it existed, and leav
 test('Runner wants exactly what Main wants', () => { for (const verdict of ['BUY', 'WATCH', 'REJECT']) assert.equal(wants('runner', { verdict }, {}, settings())[0], wants('main', { verdict }, {}, settings())[0]); });
 test('the other lanes keep their exits', () => {
   assert.deepEqual(exitRules('main', settings()), settings());
-  assert.equal(play('main', [0.84]).reason, 'STOP_LOSS'); assert.equal(play('main', Array(7).fill(1.05)).reason, 'TIME_STOP');
+  assert.equal(play('main', [0.84]).reason, 'STOP_LOSS'); assert.equal(play('main', Array(100).fill(1.05)).reason, null); assert.equal(play('main', Array(289).fill(1.05)).reason, 'TIME_STOP');
   assert.equal(play('main', [1.36, 1.01]).reason, 'TRAILING_STOP');
 });
 test('a coin that runs 20x with 30% dips pays Runner far more than Main', () => {
@@ -43,6 +43,6 @@ test('a coin that runs 20x with 30% dips pays Runner far more than Main', () => 
 test('Runner still cuts losers, and gives back less than a full loss after a good start', () => {
   assert.equal(play('runner', [0.84]).reason, 'STOP_LOSS');
   const x = play('runner', [1.6, 1.0]); assert.equal(x.reason, 'TRAILING_STOP');
-  assert.equal(play('runner', Array(145).fill(1.05)).reason, 'TIME_STOP'); assert.equal(play('runner', Array(100).fill(1.05)).reason, null);
+  assert.equal(play('runner', Array(433).fill(1.05)).reason, 'TIME_STOP'); assert.equal(play('runner', Array(400).fill(1.05)).reason, null);
 });
 test('holding longer costs money on a small pop that fades', () => { assert.ok(play('main', [1.36, 1.2, 1.0, 0.8]).back > play('runner', [1.36, 1.2, 1.0, 0.8]).back); });

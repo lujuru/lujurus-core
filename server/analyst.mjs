@@ -16,6 +16,7 @@
 //   7 Decision   score against your minimum; BUY needs a setup and a clean safety step.
 // A missing source is "unknown", never a fail; only measured problems reject.
 import { bot, post, read } from './bots.mjs';
+import { fromTrades } from './hold.mjs';
 import { db, get, settings, running, log, kv, version, buckets, CHAINS, num, usd, rpc, wakingUp, OLD_MAX_DAYS } from './desk.mjs';
 
 const ROUND = 30e3, PER_ROUND = 8;
@@ -341,6 +342,7 @@ async function think(row, s, brain) {
   if (s.learning && brain && brain.ready) {
     const b = buckets(f);
     for (const [k, v] of Object.entries(b)) { const w = brain.weights[k] && brain.weights[k][v]; if (w && Math.abs(w) >= 0.5) { adj += w; notes.push(`${v} ${k === 'setup' ? 'setups' : ''} ${w > 0 ? '+' : ''}${w.toFixed(1)}`.replace(/\s+/g, ' ')); } }
+    const own = fromTrades(f, kv.get('trade-lessons', null)); if (Math.abs(own) >= 0.5) { adj += own; notes.unshift(`its own past trades ${own > 0 ? '+' : ''}${own.toFixed(1)}`); }
     adj = Math.max(-20, Math.min(20, adj));
     step('Memory', adj > 0 ? 'ok' : adj < 0 ? 'warn' : 'ok', notes.length ? `From ${brain.samples} past outcomes: ${notes.slice(0, 5).join(', ')}. Net ${adj > 0 ? '+' : ''}${adj.toFixed(1)} points.` : `Nothing learned applies to this coin yet (${brain.samples} outcomes so far).`);
   } else step('Memory', 'ok', s.learning ? `Still learning: ${brain ? brain.samples : 0} finished outcomes, needs ${brain ? brain.need : 40} before it adjusts scores.` : 'Learning is off in settings.');

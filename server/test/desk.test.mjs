@@ -145,6 +145,6 @@ test('every buy the bot chose is a call in the wins channel, once per coin, with
   desk.kv.set('ping-user', null);
   const close = (id, pnl) => { db.prepare("UPDATE positions SET status = 'closed', closed_at = ?, pnl_usd = ? WHERE id = ?").run(now, pnl, id); return winPing(id, now, '77'); };
   assert.equal(close(a, 27.4).content, '<@77> PSY closed with +$27.40 profit. Paper trade.');
-  assert.ok(close(a, 10)); assert.equal(close(a, 9.99), null); assert.equal(close(a, -30), null);
-  assert.equal(close(add('random', 'P9'), 50), null);
+  assert.ok(close(a, 0.4), 'a small win pings too'); assert.equal(close(a, 0.001), null); assert.equal(close(a, -30), null);
+  assert.ok(close(add('random', 'P9'), 50), 'every card in the wins channel pings');
 });

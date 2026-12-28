@@ -1,0 +1,47 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hold-')); process.env.DATA_DIR = dir;
+const desk = await import('../desk.mjs'); desk.openDesk(process.env.DATA_DIR); const { db, kv, settings, DEFAULTS } = desk;
+const { health, smooth, mood, tradeLessons, fromTrades } = await import('../hold.mjs'), { decide, judge } = await import('../manager.mjs');
+test.after(() => { fs.rmSync(dir, { recursive: true, force: true }); setTimeout(() => process.exit(), 200).unref(); });
+const H = 3600e3, DAY = 24 * H, pair = (liq, buys, sells, h6, h24) => ({ liquidity: { usd: liq }, volume: { h6, h24 }, txns: { h6: { buys, sells } } });
+const alive = pair(100e3, 300, 200, 40e3, 120e3), dying = pair(40e3, 10, 30, 200, 9e3), p0 = { entry_price: 1, entry_liq: 95e3, peak_price: 1, stop_price: 0.85, tp1_done: 0, opened_at: 0 };
+const at = (m, price, age, more) => decide({ ...p0, mood: m, ...more }, price, 100e3, settings(), age);
+
+test('the verdict comes from what is behind the coin, never from its price', () => {
+  const f = { safety: 'clean', socials: 2 }; assert.equal(health(alive, p0, f).points, 5); assert.ok(health(dying, p0, {}).points <= 1);
+  assert.deepEqual(health({ ...alive, priceUsd: '9' }, p0, f), health({ ...alive, priceUsd: '0.1' }, p0, f));
+  assert.equal(health({ liquidity: { usd: 5 } }, p0, f), null, 'missing data is not a verdict');
+  assert.equal(mood(smooth(5, 0), 'strong'), 'strong', 'one bad reading changes nothing'); assert.equal(mood(3.2, 'normal'), 'normal'); assert.equal(mood(3.2, 'strong'), 'strong'); assert.equal(mood(1, 'normal'), 'weak');
+});
+test('a strong coin that stands still is held for days, an ordinary one is let go after two', () => {
+  assert.equal(at('strong', 1.02, 9 * DAY).reason, null); assert.equal(at('normal', 1.02, 1.5 * DAY).reason, null); assert.equal(at('normal', 1.02, 2.1 * DAY).reason, 'TIME_STOP');
+  assert.equal(at('strong', 1.5, 15 * DAY, { tp1_done: 1, stop_price: 1.02, peak_price: 1.5 }).reason, null, 'strong and in profit has no end date');
+  assert.equal(at('strong', 0.98, 15 * DAY).reason, 'MAX_HOLD');
+});
+test('real losses are still cut', () => {
+  assert.equal(at('strong', 0.8, DAY).reason, null); assert.equal(at('strong', 0.69, DAY).reason, 'STOP_LOSS'); assert.equal(at('normal', 0.84, DAY).reason, 'STOP_LOSS');
+  assert.equal(at('normal', 0.8, DAY, { stop_price: 0.7 }).reason, 'STOP_LOSS', 'no longer strong, so the normal stop is back');
+  assert.equal(at('weak', 0.95, 2 * H).reason, 'TURNED_WEAK'); assert.equal(at('weak', 0.95, 0.5 * H).reason, null); assert.equal(at('weak', 1.05, 2 * H).reason, null);
+  assert.equal(at('strong', 1.01, DAY, { tp1_done: 1, stop_price: 1.02, peak_price: 1.4 }).reason, 'BREAKEVEN_STOP');
+});
+const decision = f => +db.prepare("INSERT INTO decisions (at, chain, token, features, verdict) VALUES (1,'solana','x',?,'BUY')").run(JSON.stringify(f)).lastInsertRowid;
+const trade = (token, net, f, lane = 'main', why = 'STOP_LOSS') => db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, cost_usd, status, closed_at, pnl_usd, exit_reason, decision_id) VALUES (?,'solana',?,?,1,1,40,'closed',?,?,?,?)").run(lane, token, token, Date.now(), net * 40, why, decision(f));
+test('it learns from what it really bought, one lesson per coin, and stays careful', () => {
+  for (let i = 0; i < 9; i++) trade('good' + i, 0.6, { setup: 'dip', socials: 2 });
+  assert.equal(fromTrades({ setup: 'dip', socials: 2 }, tradeLessons()), 0, 'nothing before 20 coins');
+  for (let i = 0; i < 12; i++) for (const lane of ['main', 'runner', 'random']) trade('bad' + i, -0.15, { setup: 'pump', socials: 0 }, lane);
+  for (const why of ['CLOSED_BY_YOU', 'DATA_LOST']) trade('skip' + why, -1, { setup: 'dip' }, 'main', why);
+  const t = tradeLessons(); assert.equal(t.n, 21); assert.equal(t.won, 9);
+  const good = fromTrades({ setup: 'dip', socials: 2 }, t), bad = fromTrades({ setup: 'pump', socials: 0 }, t);
+  assert.ok(good > 0 && good <= 8 && bad < 0 && bad >= -8, `${good} ${bad}`); assert.ok(t.lessons.some(l => /12 coins made money, −15% on average/.test(l.text)), JSON.stringify(t.lessons));
+});
+test('the verdict is saved with the position', () => {
+  const id = +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, entry_liq, cost_usd, status, decision_id) VALUES ('main','solana','J','J',1,1,95000,40,'open',?)").run(decision({ safety: 'clean', socials: 2 })).lastInsertRowid, get = () => db.prepare('SELECT * FROM positions WHERE id = ?').get(id);
+  kv.set('trade-lessons', null); judge(get(), alive); assert.equal(get().mood, 'strong'); assert.match(get().health_why, /pool kept its money/);
+  for (let i = 0; i < 12; i++) judge(get(), dying); assert.notEqual(get().mood, 'strong');
+});
+test('new limits are the default', () => { assert.equal(DEFAULTS.maxHoldHours, 336); assert.equal(DEFAULTS.timeStopMin, 2880); });

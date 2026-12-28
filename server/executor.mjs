@@ -125,4 +125,4 @@ function sell(o, price, liq, s) {
 }
 
 export const reasonText = r => ({ STOP_LOSS: 'stop loss', TAKE_PROFIT: 'take profit', TRAILING_STOP: 'trailing stop', BREAKEVEN_STOP: 'break-even stop', TIME_STOP: 'went nowhere',
-  MAX_HOLD: 'held too long', LIQUIDITY_PULLED: 'liquidity pulled', DATA_LOST: 'price data lost', CLOSED_BY_YOU: 'closed by you', RESET: 'reset' }[r] || r);
+  MAX_HOLD: 'held too long', TURNED_WEAK: 'turned weak', LIQUIDITY_PULLED: 'liquidity pulled', DATA_LOST: 'price data lost', CLOSED_BY_YOU: 'closed by you', RESET: 'reset' }[r] || r);

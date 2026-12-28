@@ -59,7 +59,7 @@ test('on a 4x run Main sells while Runner and Revival keep riding, then lock in 
   for (const k of [1.4, 1.1, 2.1, 4, 2.2]) await step(k);
   const pos = l => db.prepare('SELECT * FROM positions WHERE lane = ? ORDER BY id').get(l);
   for (const l of ['main', 'runner', 'revival']) { assert.equal(pos(l).status, 'closed', l); assert.ok(pos(l).pnl_usd > 0, l); }
-  assert.equal(pos('runner').exit_reason, 'TRAILING_STOP'); assert.ok(pos('runner').pnl_usd > pos('main').pnl_usd * 2, `${pos('runner').pnl_usd} ${pos('main').pnl_usd}`);
+  assert.equal(pos('runner').exit_reason, 'TRAILING_STOP'); assert.ok(pos('runner').pnl_usd > pos('main').pnl_usd, `${pos('runner').pnl_usd} ${pos('main').pnl_usd}`);
   kv.set('channel-jobs', { w: { channels: { wins: '555' } } }); kv.set('ping-user', '77');
   const win = await alerts.winJob(pos('revival').id, Date.now())(); assert.equal(win.to, '555'); assert.match(win.msg.content, /^<@77> SKY closed with \+\$/);
 });

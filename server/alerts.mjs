@@ -3,7 +3,7 @@
 // HQ or name it: the pictures say "Paper desk" and nothing else.
 import { bot, cards } from './bots.mjs';
 import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart, REVIEWABLE, exitRules, NOT_OLD, IS_OLD } from './desk.mjs';
-import { tradeCard, dailyCard, signalCard, sheet } from './cards.mjs';
+import { tradeCard, dailyCard, signalCard, sheet, money, signed } from './cards.mjs';
 import { startAftermath } from './aftermath.mjs';
 import { buyingMessage } from './buying.mjs';
 import { reasonText } from './executor.mjs';
@@ -104,20 +104,21 @@ export function tradeJob(kind, posId, at = Date.now()) {
     const f = eventFill(fills, side, at);
     const d = p.decision_id ? db.prepare('SELECT setup, score FROM decisions WHERE id = ?').get(p.decision_id) : null;
     const pnl = side === 'sell' ? p.pnl_usd : null;
-    const png = tradeCard(side, p, { at, usd: f.usd || p.cost_usd, pnl, fill: f.fill_price, fraction: p.qty ? f.qty / p.qty : 0.5,
+    const png = tradeCard(side, p, { at, usd: f.usd || p.cost_usd, pnl, fill: f.fill_price, quote: f.quote_price, qty: f.qty, fraction: p.qty ? f.qty / p.qty : 0.5,
       reasonText: reasonText(f.reason || p.exit_reason || ''), setup: p.setup || d?.setup, score: p.score ?? d?.score, s: exitRules(p.lane, settings()) });
     const col = side === 'buy' ? 0x075abe : side === 'partial' || pnl >= 0 ? 0x027756 : 0xbd3549;
-    return { msg: coinBits(p.chain, p.token, col), png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
+    const alt = `Paper trade, ${p.lane} lane. ${side === 'buy' ? 'Bought' : side === 'partial' ? 'Took profit on part of' : 'Sold'} ${coinName(p)}. Invested ${money(p.cost_usd)}.${side === 'sell' ? ` Result ${signed(pnl)}, ${reasonText(f.reason || p.exit_reason || '')}.` : ''}`;
+    return { msg: { ...coinBits(p.chain, p.token, col), alt }, png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
   };
 }
 // Pings John. The rule is his (Dec 28, second version): a call in the wins channel the moment the bot buys, like a call-out.
 //   Buy    every coin a lane chose to buy, once per coin. The text says how similar past coins did (same setup, score within
 //          10 points, one result per coin, last 30 days), good or bad, so he can judge how much to trust it.
-//   Sale   the whole trade closed with a profit of $10 or more.
-// None for the Random lane (a control group that buys without an opinion), and none once the news is over 2 minutes old.
-export const PING_USD = 10, SIMILAR = 20;
+//   Sale   every whole trade that closed with a profit, any lane: a card in the wins channel always pings (Dec 28, replaces the $10 rule).
+// No buy call for the Random lane (a control group that buys without an opinion), and none once the news is over 2 minutes old.
+export const SIMILAR = 20;
 const coinName = p => String(p.symbol || '').replace(/[^\p{L}\p{N} $._-]/gu, '').slice(0, 30) || 'a coin';
-const pingable = (p, at, user) => p && user && p.lane !== 'random' && Date.now() - at <= 120e3;
+const pingable = (p, at, user) => p && user && Date.now() - at <= 120e3;
 // Same measure as the Brain: the first target reached before the stop is a win, the stop first is a loss.
 export function evidence(p, s = settings()) {
   if (!p.setup || p.setup === 'none' || p.score == null) return null;
@@ -131,13 +132,13 @@ const track = e => !e || e.n < SIMILAR ? 'Too few similar coins so far to say ho
   : `${e.wins} of ${e.n} similar coins gained ${e.up}% before losing ${e.down}%, which ${e.average > 0 ? 'makes' : 'loses'} money on average after costs.`;
 export function buyPing(posId, at, user = kv.get('ping-user', null)) {
   const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
-  if (!pingable(p, at, user)) return null;
+  if (!pingable(p, at, user) || p.lane === 'random') return null;
   if (db.prepare("SELECT 1 FROM positions WHERE chain = ? AND token = ? AND lane != 'random' AND id < ? AND opened_at > ?").get(p.chain, p.token, p.id, p.opened_at - 30 * 60e3)) return null;
   return { ping: user, content: `<@${user}> Just bought ${coinName(p)}${p.entry_mcap ? ` at $${short(p.entry_mcap)} market cap` : ''}. ${track(evidence(p))} Paper trade.` };
 }
 export function winPing(posId, at, user = kv.get('ping-user', null)) {
   const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
-  return pingable(p, at, user) && p.pnl_usd >= PING_USD ? { ping: user, content: `<@${user}> ${coinName(p)} closed with +${usd(p.pnl_usd)} profit. Paper trade.` } : null;
+  return pingable(p, at, user) && p.pnl_usd >= 0.005 ? { ping: user, content: `<@${user}> ${coinName(p)} closed with +${usd(p.pnl_usd)} profit. Paper trade.` } : null;
 }
 // The call goes to the wins channel. Until that channel exists, the ping goes with the card in the main one.
 const buyJob = (posId, at) => async () => {
@@ -240,6 +241,11 @@ export function startAlerts() {
   // John asked on Dec 28 why it buys less. One report, sent once; /bots shows the same any time.
   if (token && !kv.get('buying-sent', false)) setTimeout(() => enqueue(Object.assign(async () => { const m = buyingMessage(); return { png: m.files, filename: 'buying.png', msg: { alt: m.alt, embed: { color: 0x075abe } } }; }, { sent: () => kv.set('buying-sent', true) })), 60e3).unref();
   if (token) startAftermath({ post: (cards, sent) => enqueue(Object.assign(async () => ({ png: cards(), filename: 'after-the-sale.png', msg: { embed: { color: 0x075abe } } }), { sent })) });
+  // Dec 28: John saw a win without a ping. The latest win goes out once more in the new layout, with a ping, so he can see both work.
+  if (token && !kv.get('new-cards-shown', false)) setTimeout(() => {
+    const to = channelId(kv, 'wins'), user = kv.get('ping-user', null), p = db.prepare("SELECT id, closed_at FROM positions WHERE status = 'closed' AND pnl_usd > 0 ORDER BY closed_at DESC LIMIT 1").get();
+    if (to && user && p) enqueue(Object.assign(async () => { const card = await tradeJob('sell', p.id, p.closed_at + 5e3)(); return { ...card, to, msg: { ...card.msg, ping: user, content: `<@${user}> Your latest win again, in the new card layout. Wins and buys the bot chose ping you here. Paper trade.` } }; }, { sent: () => kv.set('new-cards-shown', true) }));
+  }, 40e3).unref();
   // Start from now: never flood the channel with old trades.
   // One card by itself after this update, so John can see alerts reach Discord without pressing anything.
   // It shows the real results so far. Sent once; a later restart does not repeat it.

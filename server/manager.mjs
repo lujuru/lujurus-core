@@ -4,10 +4,13 @@
 //   Take profit        up your target: sell part, move the stop to break-even
 //   Trailing stop      after taking profit, the stop follows the peak at your trailing distance
 //   Went nowhere       still under +10% after your time limit: free the money for something better
-//   Held too long      your maximum hold time
+//   Held too long      your maximum hold time, unless the coin is still strong and in profit
+//   Turned weak        nothing behind it any more (hold.mjs) and losing money after the first hour
+// A strong coin is not sold for standing still, gets 30% room below the entry, and a looser trailing stop.
 // A missing price never triggers a sell (an outage is not a crash); only after 6 hours without data does it close
 // at the last known price. Also saves each lane's equity every 5 minutes for the charts.
 import { bot } from './bots.mjs';
+import { health, smooth, mood, fromTrades, STRONG, EVERY } from './hold.mjs';
 import { db, settings, pairs, matchesPool, kv, lane, LANES, exitRules } from './desk.mjs';
 
 const ROUND = 20e3, SNAP = 5 * 60e3, LOST = 6 * 3600e3;
@@ -28,15 +31,29 @@ export const closeByYou = id => { const p = db.prepare("SELECT * FROM positions 
 // The stop for this price, and what to do now. r: the lane's exit rules.
 export function decide(p, price, liq, r, now, paused = false) {
   const peak = Math.max(p.peak_price || 0, price), age = now - p.opened_at, entry = p.entry_price;
+  const strong = p.mood === 'strong', trail = strong ? Math.max(r.trailPct, STRONG.trailPct) : r.trailPct;
   let stop = p.stop_price;
-  if (!paused && (p.tp1_done || (r.trailFrom && peak >= entry * (1 + r.trailFrom / 100)))) stop = Math.max(stop, p.tp1_done ? 0 : entry * 1.02, peak * (1 - r.trailPct / 100));
+  // Before the first profit the stop follows the verdict: more room while the coin is strong, back to normal when it is not.
+  if (!paused && p.mood && !p.tp1_done && stop < entry) stop = entry * (1 - (strong ? Math.max(r.stopLossPct, STRONG.stopLossPct) : r.stopLossPct) / 100);
+  if (!paused && (p.tp1_done || (r.trailFrom && peak >= entry * (1 + r.trailFrom / 100)))) stop = Math.max(stop, p.tp1_done ? 0 : entry * 1.02, peak * (1 - trail / 100));
   const call = (reason, fraction = 1) => ({ peak, stop, reason, fraction });
   if (liq != null && p.entry_liq && liq < p.entry_liq * 0.6) return call('LIQUIDITY_PULLED');
   if (price <= stop) return call(!p.tp1_done && stop < entry ? 'STOP_LOSS' : stop > entry * 1.03 ? 'TRAILING_STOP' : 'BREAKEVEN_STOP');
   if (!p.tp1_done && price >= entry * (1 + r.tp1Pct / 100)) return call('TAKE_PROFIT', r.tp1SellPct / 100);
-  if (!p.tp1_done && age > r.timeStopMin * 60e3 && price < entry * 1.1) return call('TIME_STOP');
-  if (age > r.maxHoldHours * 3600e3) return call('MAX_HOLD');
+  if (p.mood === 'weak' && age > 3600e3 && price < entry * 0.98) return call('TURNED_WEAK');
+  if (!strong && !p.tp1_done && age > r.timeStopMin * 60e3 && price < entry * 1.1) return call('TIME_STOP');
+  if (age > r.maxHoldHours * 3600e3 && !(strong && price > entry)) return call('MAX_HOLD');
   return call(null);
+}
+
+// Looks at what is behind the coin and remembers the verdict with the position.
+export function judge(p, d, now = Date.now()) {
+  let f = {}; try { f = JSON.parse((p.decision_id && db.prepare('SELECT features FROM decisions WHERE id = ?').get(p.decision_id)?.features) || '{}'); } catch { /* unknown */ }
+  const h = health(d, p, f, fromTrades(f, kv.get('trade-lessons', null)) / 8);
+  if (!h) return;
+  p.health = smooth(p.health, h.points); p.mood = mood(p.health, p.mood); p.health_at = now;
+  p.health_why = (p.mood === 'weak' ? h.bad : p.mood === 'strong' ? h.good : [...h.bad.slice(0, 2), ...h.good.slice(0, 1)]).slice(0, 3).join(', ');
+  db.prepare('UPDATE positions SET health = ?, health_at = ?, mood = ?, health_why = ? WHERE id = ?').run(p.health, now, p.mood, p.health_why, p.id);
 }
 
 export async function round() {
@@ -55,6 +72,7 @@ export async function round() {
         if (!db.prepare("SELECT 1 FROM positions WHERE id = ? AND status = 'open' AND remaining = ?").get(p.id, p.remaining)) continue;
         const d = matchesPool(p, got.get(p.token)) ? got.get(p.token) : null, price = d && +d.priceUsd, liq = d && d.liquidity && d.liquidity.usd;
         if (!price) { if (now - (p.last_seen || p.opened_at) > LOST) exit(p, 'DATA_LOST'); continue; }
+        if (now - (p.health_at || 0) >= EVERY) judge(p, d, now);
         const x = decide(p, price, liq, exitRules(p.lane, s), now, me.paused), mcap = d.marketCap || d.fdv || null;
         db.prepare('UPDATE positions SET last_price = ?, last_liq = ?, last_mcap = ?, last_seen = ?, peak_price = ?, stop_price = ? WHERE id = ?').run(price, liq ?? p.last_liq, mcap, now, x.peak, x.stop, p.id);
         if (x.reason) exit(p, x.reason, x.fraction);
