@@ -9,11 +9,13 @@ const clamp = (v, a = 0, b = 1) => v < a ? a : v > b ? b : v, mix = (a, b, t) =>
 const mix3 = (a, b, t) => [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)];
 export function hsl(h, s, l) { h = ((h % 360) + 360) % 360; const a = s * Math.min(l, 1 - l), f = n => { const k = (n + h / 30) % 12; return 255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))); }; return [f(0), f(8), f(4)]; }
 export const hex = c => '#' + c.map(v => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, '0')).join('');
+// What John picked (Dec 28): dark only, in purple, dark blue, pink and brown.
+export const USE = ['violet', 'blue', 'plum', 'ember'];
 let deck = [], next = null;
 export const force = x => { next = x; };   // for previews and tests
 export function pick(rnd = Math.random) {
   if (next) { const x = next; next = null; return x; }
-  if (!deck.length) { for (const k of KINDS) for (const h of Object.keys(HUES)) for (const d of [true, false]) deck.push([k, h, d]); for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; } }
+  if (!deck.length) { for (const k of KINDS) for (const h of USE) deck.push([k, h, true]); for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; } }
   const [kind, hue, dark] = deck.pop(); return { kind, hue, dark, seed: Math.floor(rnd() * 2 ** 31) };
 }
 const lum = c => c.map(v => v / 255).map(x => x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0);

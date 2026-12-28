@@ -1,12 +1,12 @@
 // Every card has its own landscape: no combination comes twice in a deck, both looks are readable, and the picture is a real JPEG.
 import assert from 'node:assert';
 import { test } from 'node:test';
-import { pick, theme, KINDS, HUES, force, hex, contrast } from '../scene.mjs';
+import { pick, USE, theme, KINDS, HUES, force, hex, contrast } from '../scene.mjs';
 import { tradeCard, sheet } from '../cards.mjs';
 import { readPicture, isJpeg } from '../pictures.mjs';
 test('landscapes: never the same twice in a deck, readable, real pictures', () => {
-const all = KINDS.length * Object.keys(HUES).length * 2, seen = new Set(), seeds = new Set();
-for (let i = 0; i < all; i++) { const c = pick(); seen.add([c.kind, c.hue, c.dark].join()); seeds.add(c.seed); }
+const all = KINDS.length * USE.length, seen = new Set(), seeds = new Set();
+for (let i = 0; i < all; i++) { const c = pick(); seen.add([c.kind, c.hue, c.dark].join()); seeds.add(c.seed); assert.equal(c.dark, true, 'John wants no bright cards'); }
 assert.equal(seen.size, all, 'a landscape came back before the deck was finished'); assert.equal(seeds.size, all);
 const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)), gap = (a, b) => contrast(rgb(a), rgb(b));
 for (const h of Object.keys(HUES)) for (const d of [true, false]) {
