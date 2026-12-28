@@ -10,6 +10,7 @@ import { keep, backfill } from './posts.mjs';
 import { startDebriefs, lessonsCard } from './debrief.mjs';
 import { buyingMessage } from './buying.mjs';
 import { asFile } from './pictures.mjs';
+import { drawn } from './drawing.mjs';
 import { reasonText } from './executor.mjs';
 import { coinLogo } from './lookup.mjs';
 import { setUpChannels, channelId, ownerId } from './channels.mjs';
@@ -47,7 +48,7 @@ async function send(msg, png, filename, to = alertSettings().channelId) {
   if (!token) throw new Error('DISCORD_TOKEN is not set on the server');
   const fd = new FormData();
   // png: one picture, or a list for a report that needs several.
-  const files = [png || []].flat(), name = k => asFile(files[k], k ? `${k + 1}-${filename}` : filename).name;
+  const files = await drawn(png), name = k => asFile(files[k], k ? `${k + 1}-${filename}` : filename).name;
   const embeds = files.length ? files.map((_, k) => ({ ...(k ? { color: msg.embed?.color } : msg.embed), image: { url: 'attachment://' + name(k) } })) : [msg.embed || {}];
   fd.append('payload_json', JSON.stringify({ content: msg.content || '', embeds, components: msg.components || [], allowed_mentions: { parse: [], users: msg.ping ? [msg.ping] : [] }, attachments: files.map((_, k) => ({ id: k, filename: name(k), description: (msg.alts?.[k] ?? (k ? undefined : msg.alt))?.slice(0, 1000) })) }));
   files.forEach((f, k) => fd.append(`files[${k}]`, new Blob([f], { type: asFile(f, '').type }), name(k)));
@@ -190,9 +191,10 @@ export function noticeJob(title, description, good = false) {
 const asLog = job => Object.assign(async () => ({ ...await job(), to: channelId(kv, 'logs') || undefined }), { sent: job.sent });
 export const notify = (title, description, good) => enqueue(asLog(noticeJob(title, description, good)));
 export function testAlert() { return { queued: enqueue(asLog(dailyJob('Test card · Daily P&L'))) }; }
-export function alertPreview(kind) {
+export async function alertPreview(kind) {
   const p = db.prepare('SELECT id FROM positions ORDER BY id DESC LIMIT 1').get();
-  return (kind === 'trade' && p ? tradeJob('buy', p.id) : dailyJob())();
+  const x = await (kind === 'trade' && p ? tradeJob('buy', p.id) : dailyJob())();
+  return { ...x, png: (await drawn(x.png))[0] };
 }
 export function alertStatus() { return { settings: alertSettings(), token: !!token, lastSent: kv.get('alert-sent', null), lastError: kv.get('alert-error', null), queued: queue.length }; }
 

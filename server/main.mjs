@@ -1,6 +1,7 @@
 // Lujurus Core: runs the Discord archive 24/7, reads live wallet holdings, and answers HQ's heavy requests.
 // HQ on Cloudflare checks the password and GitHub sign-in, then forwards /api/d/* here with the shared CORE_KEY.
 // Nothing private is shown without that key. Plain Node, no outside packages.
+import { drawInBackground } from './drawing.mjs';
 import http from 'node:http';
 import os from 'node:os';
 import fs from 'node:fs';
@@ -89,6 +90,7 @@ if (!fs.existsSync(forgetMark)) setTimeout(async () => {
 }, 5e3);
 startResearch(DATA, { searchDiscord, readHoldings: () => holdings('') });
 // Paper-trading desk: eight bots (Bridge, Scanner, Analyst, Risk, Executor, Manager, Brain, Backup). Paper money only.
+drawInBackground();   // before the desk starts, so no card ever holds up a command
 try { startDesk(DATA, { searchDiscord }); } catch (e) { console.error('trading desk failed to start:', e); }
 try { startCommands(); } catch (e) { console.error('commands failed to start:', e); }
 // One bot's mistake must never take the others down.

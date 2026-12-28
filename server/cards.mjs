@@ -29,6 +29,11 @@ export const clean = s => String(s ?? '').replace(/[‘’]/g, "'").replace(/[�
 // What to call a coin on a card: its symbol, or its name or address when the fonts cannot draw the symbol.
 export const coinLabel = p => [p.symbol, p.name].find(x => x && /[A-Za-z0-9]/.test(clean(x)) && !/[^\x20-\x7e·−→•≥…×]/.test(clean(x).trim())) || (p.token ? p.token.slice(0, 6) + '…' : '?');
 
+// Orders instead of pictures, for drawing.mjs.
+let later = false; const FN = {};
+export const setLater = on => { later = on; };
+export const now = (name, args) => FN[name](...args);
+const card = (name, fn) => { FN[name] = fn; return (...args) => { if (!later) return fn(...args); const o = { later: name, args }; if (name === 'sheet') specs.set(o, said(args[0])); return o; }; };
 export class Card {
   constructor(w, h) { this.down = 0; this.w = w; this.h = h; this.W = w * S; this.H = h * S; this.px = new Uint8Array(this.W * this.H * 3).fill(255); }
   blend(i, c, a) { if (a <= 0) return; if (a > 1) a = 1; const p = this.px, o = i * 3; p[o] += (c[0] - p[o]) * a; p[o + 1] += (c[1] - p[o + 1]) * a; p[o + 2] += (c[2] - p[o + 2]) * a; }
@@ -251,7 +256,8 @@ const cap = (mc, px) => mc ? short(mc) : price(px), best = p => p.peak_price > 0
 const tint = n => n > 0.05 ? 'good' : n < -0.05 ? 'bad' : null;
 
 // side: buy | partial | sell. p: position row, e: { at, fill, quote, qty, usd, pnl, reasonText, fraction, logo, record }
-export function tradeCard(side, p, e) {
+export const tradeCard = card('tradeCard', drawTrade), positionCard = card('positionCard', drawPosition), dailyCard = card('dailyCard', drawDaily), signalCard = card('signalCard', drawSignal), sheet = card('sheet', drawSheet);
+function drawTrade(side, p, e) {
   const at = e.at || Date.now(), cost = p.cost_usd, amount = side === 'add' ? p.remaining : side === 'buy' ? e.qty ?? p.qty : side === 'partial' ? (p.qty || 0) - (e.qty || 0) : p.qty;
   const value = side === 'buy' || side === 'add' ? (amount && e.quote ? amount * e.quote : e.usd ?? cost) : side === 'partial' ? amount * (e.fill || 0) : p.proceeds_usd;
   const pnl = side === 'sell' ? e.pnl ?? value - cost : side === 'partial' ? value + (e.usd || 0) - cost : value - cost, held = ['Held', dur(at - p.opened_at)], peak = best(p);
@@ -264,7 +270,7 @@ export function tradeCard(side, p, e) {
     current: side === 'sell' ? ['Sold at', cap(p.last_mcap, e.fill)] : ['Current', side === 'buy' || side === 'add' ? cap(p.last_mcap ?? p.entry_mcap, e.quote ?? p.entry_price) : cap(p.last_mcap, e.fill)], facts, extra: e });
 }
 // One position. p: positionOut() row. extra: { logo, record }
-export function positionCard(p, extra = {}, now = Date.now()) {
+function drawPosition(p, extra = {}, now = Date.now()) {
   const open = p.status === 'open', held = ['Held', dur((p.closed_at || now) - p.opened_at)], peak = best(p), top = ['Highest', pct(peak), tint(peak)], old = open && (!p.last_seen || now - p.last_seen > 5 * 60e3);
   const facts = open ? [['Worth now', money(p.value)], held, top, p.tp1_done && p.proceeds_usd > 0 ? ['Cashed out', money(p.proceeds_usd), 'good'] : ['Coins', coins(p.remaining)], [p.tp1_done ? 'Trailing stop' : 'Stop', price(p.stop_price)],
       old ? ['Price from', p.last_seen ? dur(now - p.last_seen) + ' ago' : 'the buy', 'bad'] : p.mood ? ['Hold check', p.mood[0].toUpperCase() + p.mood.slice(1), p.mood === 'strong' ? 'good' : p.mood === 'weak' ? 'bad' : null] : ['Liquidity', short(p.last_liq)]]
@@ -273,7 +279,7 @@ export function positionCard(p, extra = {}, now = Date.now()) {
 }
 
 // lanes: [{ id, name, equity, start, today, trades, winRate, open }], series: [[t, equity]] for Main, totals
-export function dailyCard({ at, lanes, series, title = 'Daily P&L', note, span = 'today' }) {
+function drawDaily({ at, lanes, series, title = 'Daily P&L', note, span = 'today' }) {
   const W = 900, H = 376 + 46 * Math.max(4, lanes.length), c = frame(W, H, null, at, 'Paper desk');
   const main = lanes.find(l => l.id === 'main') || lanes[0];
   const today = lanes.filter(l => l.id !== 'random').reduce((a, l) => a + l.today, 0);
@@ -311,7 +317,7 @@ export function dailyCard({ at, lanes, series, title = 'Daily P&L', note, span =
 }
 
 // The Analyst's reasoning, step by step, for a BUY signal.
-export function signalCard(d, steps) {
+function drawSignal(d, steps) {
   const W = 900, H = 120 + 70 + steps.length * 46 + 70, c = frame(W, H, null, d.at, 'Buy signal');
   c.text('bold44', c.fit('bold44', coinLabel(d), 440), 44, 92, C.ink);
   c.text('bold44', String(Math.round(d.score)), W - 44, 92, C.up, { align: 'right' });
@@ -389,9 +395,10 @@ function pieces(b) {
   return [];
 }
 // What a drawn card says, so the website can show the same thing as text (posts.mjs).
-const specs = new WeakMap();
+const specs = new WeakMap(), said = ({ kicker, title, side, sideColor, sub, foot, blocks = [] }) => ({ kicker, title, side, sideColor, sub, foot, blocks: blocks.filter(Boolean) });
 export const specOf = png => specs.get(png) || null;
-export function sheet({ kicker, title, tag, side, sideColor, sub, blocks = [], foot, at = Date.now() }) {
+function drawSheet(o) {
+  const { kicker, title, tag, side, sideColor, sub, blocks = [], foot, at = Date.now() } = o;
   const T = title ? wrap('bold30', title, IW - (side ? Math.min(230, ruler.measure('bold30', side)) + 16 : 0), 2) : [], U = sub ? wrap('sans16', sub, IW, 3) : [];
   const headH = 74 + (T.length ? T.length * 38 + 4 : 0) + (U.length ? U.length * 23 + 6 : 0), tail = foot ? 52 : 30;
   const all = blocks.filter(Boolean).flatMap(b => pieces(b).map((p, i, a) => ({ ...p, gap: i === a.length - 1 ? 12 : 0 })));
@@ -417,7 +424,7 @@ export function sheet({ kicker, title, tag, side, sideColor, sub, blocks = [], f
     if (foot) c.text('mono11', foot.toUpperCase(), IN, H - 44, C.ink3, { spacing: 1, max: IW });
     return c.png();
   });
-  if (out[0]) specs.set(out[0], { kicker, title, side, sideColor, sub, foot, blocks: blocks.filter(Boolean) });
+  if (out[0]) specs.set(out[0], said(o));
   return out;
 }
 export const colors = C, sinceText = ms => dur(Math.max(0, ms));
