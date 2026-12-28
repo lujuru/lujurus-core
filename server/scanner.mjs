@@ -13,7 +13,10 @@ import { bot, post } from './bots.mjs';
 import { db, get, pairs, settings, running, log, CHAINS, num, wakingUp, OLD_MAX_DAYS } from './desk.mjs';
 
 const ROUND = 60e3, META_EVERY = 2 * 60e3, TREND_EVERY = 5 * 60e3, KEEP_MS = 6 * 3600e3, SAMPLES = 180;
-let me = null, lastMeta = 0, lastTrend = 0, lastNew = 0, lastPump = 0;
+let me = null, lastMeta = 0, lastPump = 0;
+const lastTrend = {}, lastNew = {}, lastComeback = {};
+// GeckoTerminal's free limit is shared by every chain, so each round asks for one chain: the one that has waited longest.
+export const turn = (last, chains, every, now) => { const c = chains.filter(x => now - (last[x] || 0) > every).sort((a, b) => (last[a] || 0) - (last[b] || 0))[0]; if (c) last[c] = now; return c ? [c] : []; };
 const NEW_EVERY = 3 * 60e3, PUMP_EVERY = 2 * 60e3;
 
 export function startScanner() {
@@ -40,9 +43,8 @@ async function discover(s) {
       catch (e) { if (!e.refused && !e.budget) me.fail(e, 'A DEX Screener list did not answer'); }
     }
   }
-  if (now - lastTrend > TREND_EVERY) {
-    lastTrend = now;
-    for (const chain of s.chains) {
+  {
+    for (const chain of turn(lastTrend, s.chains, TREND_EVERY, now)) {
       try {
         const j = await get(`https://api.geckoterminal.com/api/v2/networks/${CHAINS[chain].gecko}/trending_pools?page=1`, 'gecko', me);
         for (const p of j.data || []) {
@@ -52,9 +54,8 @@ async function discover(s) {
       } catch (e) { if (!e.budget && !e.refused) me.fail(e, 'GeckoTerminal trending did not answer'); }
     }
   }
-  if (now - lastNew > NEW_EVERY) {
-    lastNew = now;
-    for (const chain of s.chains) {
+  {
+    for (const chain of turn(lastNew, s.chains, NEW_EVERY, now)) {
       try {
         const j = await get(`https://api.geckoterminal.com/api/v2/networks/${CHAINS[chain].gecko}/new_pools?page=1`, 'gecko', me);
         for (const p of j.data || []) {
@@ -93,13 +94,11 @@ async function discover(s) {
 // Older coins that trade again. Two free ways to notice them: GeckoTerminal's fastest risers of the last hour, and
 // coins this Scanner saw before with real liquidity and socials. Only coins past Main's age limit are added here.
 const COMEBACK_EVERY = 5 * 60e3, RECHECK = 300;
-let lastComeback = 0;
 export async function comebacks(s, add, force = false) {
   const now = Date.now(), limit = s.maxAgeHours * 3600e3;
-  if (!s.lanes.revival || (!force && now - lastComeback < COMEBACK_EVERY)) return;
-  lastComeback = now;
+  if (!s.lanes.revival) return;
   const old = created => created && now - created > limit && now - created <= OLD_MAX_DAYS * 864e5;
-  for (const chain of s.chains) {
+  for (const chain of force ? s.chains : turn(lastComeback, s.chains, COMEBACK_EVERY, now)) {
     try {
       const j = await get(`https://api.geckoterminal.com/api/v2/networks/${CHAINS[chain].gecko}/trending_pools?page=1&duration=1h`, 'gecko', me);
       for (const p of j.data || []) { const id = p.relationships?.base_token?.data?.id; if (id && old(Date.parse(p.attributes?.pool_created_at))) add(chain, id.slice(id.indexOf('_') + 1), 'rising again'); }

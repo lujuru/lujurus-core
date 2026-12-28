@@ -6,7 +6,8 @@
 //                trend, volume pace, and which setup it is in: breakout, pullback or steady climb.
 //                Coins that already ran too far are refused: buying after the move is how paper bots lose.
 //   4 Safety     Solana: RugCheck (mint and freeze authority, holder concentration, liquidity lock).
-//                BNB and Base: honeypot.is (can it be sold, sell tax). Danger is a hard no.
+//                BNB, Base and Robinhood: GoPlus (contract powers, holders, developer, liquidity lock).
+//                BNB and Base also: honeypot.is (tries a real buy and sale). Danger is a hard no.
 //   5 Story      is there a real reason people care: socials and website, news about the name in the last
 //                2 days, whether it is the leading coin of a hot name or a late copy, trending lists,
 //                paid boosts, community takeovers, mentions in your Discord archive, research bot findings.
@@ -135,17 +136,65 @@ function rugReport(token) {
       return { ...out, state: danger.length ? 'danger' : warn.length || top10 > 30 || insiders ? 'warnings' : 'clean', detail: danger.length ? danger.join('; ') : `${facts}${warn.length ? '; ' + warn.slice(0, 3).join(', ') : '; no risks listed'}` };
     });
 }
+// BNB and Base: honeypot.is tries a real buy and sale. Every EVM chain, Robinhood included: GoPlus reads the contract and holders.
+// The worse answer counts. If only one of the two answers, that one is used; if neither does, the coin is not bought.
 async function otherSafety(chain, token) {
-  if (CHAINS[chain] && CHAINS[chain].hp) {
-    return cached('h:' + token, 30 * 60e3, async () => {
-      const j = await get(`https://api.honeypot.is/v2/IsHoneypot?address=${token}&chainID=${CHAINS[chain].hp}`, 'honeypot', me);
-      const hp = j.honeypotResult && j.honeypotResult.isHoneypot, sell = num(j.simulationResult && j.simulationResult.sellTax), buy = num(j.simulationResult && j.simulationResult.buyTax);
-      if (hp) return { state: 'danger', detail: 'Cannot be sold (honeypot)', source: 'honeypot.is' };
-      if (sell != null && sell > 10) return { state: 'danger', detail: `Sell tax ${sell.toFixed(0)}%`, source: 'honeypot.is' };
-      return { state: (sell || 0) > 3 || (buy || 0) > 3 ? 'warnings' : 'clean', detail: `Buy tax ${buy ?? '?'}%, sell tax ${sell ?? '?'}%`, source: 'honeypot.is' };
-    });
-  }
-  return { state: 'unknown', detail: 'No free safety check for this chain', source: null };
+  const parts = [goplusReport(chain, token)];
+  if (CHAINS[chain]?.hp) parts.push(sellTest(chain, token));
+  const all = await Promise.allSettled(parts), got = all.filter(x => x.status === 'fulfilled' && x.value.state !== 'unknown').map(x => x.value);
+  if (!got.length) { const bad = all.find(x => x.status === 'rejected'); if (bad) throw bad.reason; return all[0].value; }
+  const rank = { danger: 2, warnings: 1, clean: 0 }, worst = got.slice().sort((a, b) => rank[b.state] - rank[a.state])[0];
+  return { ...Object.assign({}, ...got.slice().reverse()), state: worst.state, source: got.map(x => x.source).join(' + '), detail: worst.state === 'danger' ? worst.detail : got.map(x => x.detail).join('; ') };
+}
+function sellTest(chain, token) {
+  return cached('h:' + chain + token, 30 * 60e3, async () => {
+    const j = await get(`https://api.honeypot.is/v2/IsHoneypot?address=${token}&chainID=${CHAINS[chain].hp}`, 'honeypot', me);
+    const hp = j.honeypotResult && j.honeypotResult.isHoneypot, sell = num(j.simulationResult && j.simulationResult.sellTax), buy = num(j.simulationResult && j.simulationResult.buyTax);
+    if (hp) return { state: 'danger', detail: 'Cannot be sold (honeypot)', source: 'honeypot.is' };
+    if (sell != null && sell > 10) return { state: 'danger', detail: `Sell tax ${sell.toFixed(0)}%`, source: 'honeypot.is' };
+    return { state: (sell || 0) > 3 || (buy || 0) > 3 ? 'warnings' : 'clean', detail: `Buy tax ${buy ?? '?'}%, sell tax ${sell ?? '?'}%`, source: 'honeypot.is' };
+  });
+}
+const GOPLUS = { bsc: 56, base: 8453, robinhood: 4663 };
+function goplusReport(chain, token) {
+  if (!GOPLUS[chain]) return Promise.resolve({ state: 'unknown', detail: 'No free safety check for this chain', source: null });
+  return cached('g:' + chain + token, 20 * 60e3, async () => {
+    const j = await get(`https://api.gopluslabs.io/api/v1/token_security/${GOPLUS[chain]}?contract_addresses=${token}`, 'goplus', me);
+    if (j.code !== 1) throw new Error('GoPlus is busy');
+    return goplusVerdict(Object.values(j.result || {})[0]);
+  });
+}
+// GoPlus's facts turned into the same limits the Solana check uses.
+export function goplusVerdict(v) {
+  const source = 'GoPlus', on = k => String(v[k]) === '1';
+  if (!v || !['0', '1'].includes(String(v.is_honeypot))) return { state: 'unknown', detail: 'GoPlus has not finished checking this coin', source };
+  const gone = a => !a || /^0x0{40}$|^0x0{36}dead$/i.test(a), owned = !gone(v.owner_address);
+  const people = (v.holders || []).filter(h => !gone(h.address) && String(h.is_contract) !== '1' && String(h.is_locked) !== '1').map(h => 100 * h.percent).filter(isFinite);
+  const top10 = people.slice(0, 10).reduce((a, b) => a + b, 0), biggest = people.length ? Math.max(...people) : null, dev = v.creator_percent === '' || v.creator_percent == null ? null : 100 * v.creator_percent;
+  const sell = v.sell_tax === '' || v.sell_tax == null ? null : 100 * v.sell_tax, buy = v.buy_tax === '' || v.buy_tax == null ? null : 100 * v.buy_tax;
+  const lp = (v.lp_holders || []).length ? Math.min(100, 100 * v.lp_holders.reduce((n, h) => n + (String(h.is_locked) === '1' || gone(h.address) ? +h.percent || 0 : 0), 0)) : null;
+  const danger = [], warn = [];
+  if (on('is_honeypot') || on('cannot_sell_all')) danger.push('cannot be sold (honeypot)');
+  if (on('cannot_buy')) danger.push('buying is blocked');
+  if (on('owner_change_balance')) danger.push('the owner can change balances');
+  if (on('hidden_owner')) danger.push('hidden owner'); if (on('can_take_back_ownership')) danger.push('ownership can be taken back');
+  if (on('is_mintable') && owned) danger.push('the owner can print more coins');
+  if (on('selfdestruct')) danger.push('the contract can delete itself');
+  if (sell > 10) danger.push(`sell tax ${sell.toFixed(0)}%`);
+  if (String(v.is_open_source) === '0') danger.push('the contract code is hidden');
+  if (biggest > 15) danger.push(`one wallet holds ${biggest.toFixed(0)}%`);
+  if (top10 > 45) danger.push(`top 10 wallets hold ${top10.toFixed(0)}%`);
+  if (dev > 10) danger.push(`the developer still holds ${dev.toFixed(0)}%`); else if (dev > 4) warn.push(`developer holds ${dev.toFixed(0)}%`);
+  if (owned && on('transfer_pausable')) warn.push('the owner can pause transfers');
+  if (owned && on('is_blacklisted')) warn.push('the owner can block wallets');
+  if (owned && on('slippage_modifiable')) warn.push('the owner can change the tax');
+  if (on('is_proxy')) warn.push('the contract can be replaced');
+  if (on('honeypot_with_same_creator')) danger.push('the same creator made a honeypot before');
+  if (sell > 3 || buy > 3) warn.push(`buy tax ${buy?.toFixed(0) ?? '?'}%, sell tax ${sell?.toFixed(0) ?? '?'}%`);
+  if (lp != null && lp < 50) warn.push(`only ${lp.toFixed(0)}% of liquidity locked`);
+  const facts = [v.holder_count ? `${(+v.holder_count).toLocaleString('en-US')} holders` : null, people.length ? `top 10 hold ${top10.toFixed(1)}%` : null, dev != null ? `dev ${dev.toFixed(1)}%` : null, lp != null ? `LP ${lp.toFixed(0)}% locked` : null].filter(Boolean).join(', ');
+  return { source, top10: people.length ? +top10.toFixed(1) : null, biggest, holders: +v.holder_count || null, devPct: dev == null ? null : +dev.toFixed(1), lpLocked: lp == null ? null : +lp.toFixed(0),
+    state: danger.length ? 'danger' : warn.length || top10 > 30 ? 'warnings' : 'clean', detail: danger.length ? danger.join('; ') : `${facts}${warn.length ? '; ' + warn.slice(0, 3).join(', ') : '; no risks listed'}` };
 }
 
 /* ---------- story ---------- */

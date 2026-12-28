@@ -149,7 +149,7 @@ export function events(limit = 60, since = 0) {
 
 /* ---------- outside sources, each with its own budget so free limits always hold ---------- */
 const UA = 'Mozilla/5.0 (compatible; lujurus-desk/1.0)';
-const BUDGET = { dex: 200, dexMeta: 40, gecko: 8, rug: 12, honeypot: 10, news: 3, pump: 6, chain: 30 };   // requests per minute
+const BUDGET = { dex: 200, dexMeta: 40, gecko: 8, rug: 12, honeypot: 10, goplus: 12, news: 3, pump: 6, chain: 30 };   // requests per minute
 const spent = {}, cool = {};
 export const health = {};   // per source: ok and error counts today, last error
 export function canUse(source) {

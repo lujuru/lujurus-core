@@ -46,6 +46,7 @@ export async function inspect(address,network=''){
  const security='https://api.gopluslabs.io/api/v1/'+(sol?'solana/token_security':'token_security/'+id)+'?contract_addresses='+contract;
  const candles='https://api.geckoterminal.com/api/v2/networks/'+gt+'/pools/'+p.pairAddress+'/ohlcv/day?aggregate=1&limit=31&currency=usd';
  const rug=sol?'https://api.rugcheck.xyz/v1/tokens/'+contract+'/report':null;
+ const more=elsewhere(chain,contract,id,gt);
  const [g,c,rawRug]=await Promise.all([security,candles,rug].map(async u=>{
    if(!u)return null;
    try{const x=await read(u);if(u===security&&x?.code!==1){await new Promise(f=>setTimeout(f,700));return await read(u)}return x}catch{
@@ -53,7 +54,7 @@ export async function inspect(address,network=''){
     return null
    }
  }));
- const r=rawRug?.mint===contract?rawRug:null;
+ const seen=await more,r=rawRug?.mint===contract?rawRug:null;
  const v=Object.entries(g?.result||{}).find(([a])=>(sol?a:a.toLowerCase())===contract)?.[1]||{};
  const warnings=[],checks=[];
  if(!(p.liquidity?.usd>0))warnings.push('Liquidity unverified');
@@ -63,6 +64,7 @@ export async function inspect(address,network=''){
  if(sol){flag('Mint authority',v.mintable);flag('Freeze authority',v.freezable);flag('Transfers blocked',v.non_transferable);flag('Balance authority',v.balance_mutable_authority);for(const t of (Array.isArray(r?.risks)?r.risks:[]))if(t?.name)warnings.push(String(t.name).slice(0,90))}
  else{flag('Honeypot',v.is_honeypot);flag('Sell restriction',v.cannot_sell_all);flag('Minting enabled',v.is_mintable);flag('Blacklist function',v.is_blacklisted);flag('Transfer pause capability',v.transfer_pausable);flag('Proxy contract',v.is_proxy);
  const tax=v.sell_tax;if(tax!=null&&tax!==''&&Number.isFinite(+tax)){checks.push(['Sell tax',(+tax*100).toFixed(2)+'%']);if(+tax>=.1)warnings.push('Sell tax ≥ 10%')}else checks.push(['Sell tax','Unknown'])}
+ if(seen.sale){const x=seen.sale;checks.push(['Test sale',x.trap===true?'Flagged':x.trap===false?'Not flagged':'Unknown']);if(x.trap)warnings.push('Honeypot: a test sale failed');if(x.sellTax>=10&&!warnings.includes('Sell tax ≥ 10%'))warnings.push('Sell tax ≥ 10%')}
  const day=86400,end=Math.floor(Date.now()/86400000)*day;
  const rows=Array.isArray(c?.data?.attributes?.ohlcv_list)?c.data.attributes.ohlcv_list:[];
  const days=Array.from({length:30},(_,i)=>{const time=end-(30-i)*day,x=rows.find(y=>Array.isArray(y)&&y[0]===time);return x?.length>=6&&x.slice(1,6).every(Number.isFinite)&&x[5]>=0?x:[time]});
@@ -73,32 +75,69 @@ export async function inspect(address,network=''){
  const links=[...(p.info?.websites||[]).map(w=>({label:String(w.label||'Website').slice(0,24),url:w.url})),...(p.info?.socials||[]).map(x=>({label:String(x.type||x.platform||'Social').slice(0,24),url:x.url}))].filter(x=>https(x.url)).slice(0,6);
  const burn=a=>/^0x0{40}$|^0x0{36}dead$|^1nc1nerator11111111111111111111111111111111$/i.test(String(a));
  let lpLocked=null;
- if(sol){const m=(Array.isArray(r?.markets)?r.markets:[]).map(x=>+x?.lp?.lpLockedPct).filter(Number.isFinite);if(m.length)lpLocked=Math.max(...m)}
+ // Solana: the lock on the pool people actually trade in, plus the share locked across every pool.
+ let lockedAll=null;
+ if(sol){const m=(Array.isArray(r?.markets)?r.markets:[]).filter(x=>x?.lp&&Number.isFinite(+x.lp.lpLockedPct)),own=m.find(x=>x.pubkey===p.pairAddress);
+  const size=x=>(+x.lp.quoteUSD||0)+(+x.lp.baseUSD||0),whole=m.reduce((n,x)=>n+size(x),0);
+  if(whole>0)lockedAll=Math.min(100,100*m.reduce((n,x)=>n+Math.min(size(x),+x.lp.lpLockedUSD||0),0)/whole);
+  lpLocked=own&&+own.lp.lpLockedPct>=(lockedAll??0)?+own.lp.lpLockedPct:lockedAll}
  else if(Array.isArray(v.lp_holders)&&v.lp_holders.length)lpLocked=Math.min(100,100*v.lp_holders.reduce((n,h)=>n+((String(h.is_locked)==='1'||burn(h.address))?+h.percent||0:0),0));
  const ownerAddr=String(v.owner_address??'');
  const extra={launched:launched&&launched<Date.now()+864e5?launched:null,links,image:https(p.info?.imageUrl)?p.info.imageUrl:null,vol24:+p.volume?.h24||null,chg24:Number.isFinite(+p.priceChange?.h24)?+p.priceChange.h24:null,fdv:+p.fdv||null,
-  description:String(r?.fileMeta?.description||v.metadata?.description||'').replace(/\s+/g,' ').trim().slice(0,700),lpLocked,
+  description:String([seen.listing?.description,r?.fileMeta?.description,v.metadata?.description].find(x=>x&&!/^\s*(deployed|launched|created|made|powered)\s+(using|with|on|via|by|from)\b.{0,60}$/i.test(x))||'').replace(/\s+/g,' ').trim().slice(0,700),lpLocked,lockedAll,seen,metadata:https(r?.tokenMeta?.uri)?r.tokenMeta.uri:https(v.metadata?.uri)?v.metadata.uri:null,launchpad:String(r?.launchpad?.name||seen.solana?.launchpad||seen.listing?.launchpad||(Array.isArray(v.launchpad_token)?'':v.launchpad_token?.launchpad_name)||'').slice(0,40)||null,linked:linkedWallets(r),
   creatorPct:Number.isFinite(+v.creator_percent)&&v.creator_percent!==''?100*v.creator_percent:null,
   renounced:sol?null:v.owner_address===undefined?null:(!ownerAddr||burn(ownerAddr)),
-  answered:{GoPlus:!!Object.keys(v).length,RugCheck:sol?!!r:null,GeckoTerminal:Array.isArray(c?.data?.attributes?.ohlcv_list)},rugScore:Number.isFinite(+r?.score_normalised)?+r.score_normalised:null,insiders:r?.graphInsidersDetected??null,pools:pairs.filter(x=>x.chainId===chain).length};
- const out={assessment,...extra,at:Date.now(),chain,addr:contract,pair:p.pairAddress,name:p.baseToken.name,symbol:p.baseToken.symbol,quote:p.quoteToken?.symbol||chain,px:+p.priceUsd,liq:p.liquidity?.usd??null,buys:p.txns?.h24?.buys,sells:p.txns?.h24?.sells,cap:p.marketCap||null,creator:valid(creator)?creator:null,checks,warnings,days,sources:{'DEX Screener':'https://dexscreener.com/'+chain+'/'+p.pairAddress,GoPlus:security,GeckoTerminal:candles,...(rug?{RugCheck:rug}:{})}};
+  answered:{'DEX Screener':true,GoPlus:!!Object.keys(v).length,RugCheck:sol?!!r:null,'honeypot.is':seen.asked.sale?!!seen.sale:null,Jupiter:sol?!!seen.solana:null,GeckoTerminal:Array.isArray(c?.data?.attributes?.ohlcv_list),CoinGecko:seen.listing?.coingecko?true:null},rugScore:Number.isFinite(+r?.score_normalised)?+r.score_normalised:null,insiders:r?.graphInsidersDetected??null,pools:pairs.filter(x=>x.chainId===chain).length};
+ const out={assessment,...extra,at:Date.now(),chain,addr:contract,pair:p.pairAddress,name:p.baseToken.name,symbol:p.baseToken.symbol,quote:p.quoteToken?.symbol||chain,px:+p.priceUsd,liq:p.liquidity?.usd??null,buys:p.txns?.h24?.buys,sells:p.txns?.h24?.sells,cap:p.marketCap||null,creator:valid(creator)?creator:null,checks,warnings,days,sources:{'DEX Screener':'https://dexscreener.com/'+chain+'/'+p.pairAddress,GoPlus:'https://gopluslabs.io/token-security/'+(sol?'solana':id)+'/'+contract,GeckoTerminal:'https://www.geckoterminal.com/'+gt+'/pools/'+p.pairAddress,...(rug?{RugCheck:'https://rugcheck.xyz/tokens/'+contract,Jupiter:'https://jup.ag/tokens/'+contract}:{}),...(seen.asked.sale?{'honeypot.is':'https://honeypot.is/?address='+contract}:{})}};
  out.grade=grade(out);return out
 }
 
-// A 1-10 score for a token, built only from what the scan could verify, plus a plain rug check.
+// The other free sites a coin can be pasted into. Each answer is kept small; null means that site did not answer.
+async function elsewhere(chain,contract,id,gt){
+ const sol=chain==='solana',testable=['ethereum','bsc','base'].includes(chain),num=x=>x==null||x===''||!Number.isFinite(+x)?null:+x,ask=u=>read(u).catch(()=>null);
+ const [hp,jup,info,ads]=await Promise.all([
+  testable?ask('https://api.honeypot.is/v2/IsHoneypot?address='+contract+'&chainID='+id):null,
+  sol?ask('https://lite-api.jup.ag/tokens/v2/search?query='+contract):null,
+  ask('https://api.geckoterminal.com/api/v2/networks/'+gt+'/tokens/'+contract+'/info'),
+  ask('https://api.dexscreener.com/orders/v1/'+chain+'/'+contract)]);
+ const j=(Array.isArray(jup)?jup:[]).find(x=>x?.id===contract),a=info?.data?.attributes,day=j?.stats24h||{},vol=(+day.buyVolume||0)+(+day.sellVolume||0);
+ const orders=Array.isArray(ads?.orders)?ads.orders:Array.isArray(ads)?ads:null;
+ return {asked:{sale:testable},
+  sale:hp&&(hp.honeypotResult||hp.simulationSuccess===false)?{trap:hp.simulationSuccess===false?null:!!hp.honeypotResult?.isHoneypot,buyTax:num(hp.simulationResult?.buyTax),sellTax:num(hp.simulationResult?.sellTax)}:null,
+  solana:j?{verified:!!j.isVerified,real:vol>0?Math.min(100,100*((+day.buyOrganicVolume||0)+(+day.sellOrganicVolume||0))/vol):null,traders:num(day.numTraders),holders:num(j.holderCount),made:num(j.audit?.devMints),launchpad:j.launchpad||null,twitter:String(j.twitter||'').slice(0,200)||null}:null,
+  listing:a?{coingecko:a.coingecko_coin_id||null,holders:num(a.holders?.count),description:String(a.description||'').slice(0,700),twitter:/^[\w/]{1,60}$/.test(a.twitter_handle||'')?a.twitter_handle:null,site:a.websites?.[0]||null,launchpad:a.launchpad_details?String(a.categories?.find(x=>/launchpad/i.test(x))||'').replace(/ launchpad$/i,''):null,themes:(a.categories||[]).map(String).filter(x=>!/launchpad/i.test(x)).slice(0,4)}:null,
+  ads:orders?{takeover:orders.some(x=>x.type==='communityTakeover'&&x.status==='approved'),boosts:(ads.boosts||[]).reduce((n,x)=>n+(+x.amount||0),0)}:null}
+}
+// RugCheck's groups of wallets that sent the coin to each other. Often one person or team, sometimes an exchange or airdrop.
+function linkedWallets(r){
+ const nets=Array.isArray(r?.insiderNetworks)?r.insiderNetworks:[],supply=+r?.token?.supply;if(!nets.length||!(supply>0))return null;
+ return {wallets:nets.reduce((n,x)=>n+(+x.size||0),0),pct:Math.min(100,100*nets.reduce((n,x)=>n+(+x.currentHolding||0),0)/supply)}
+}
+
+// HQ's own 1-10 score. Other sites' scores are never copied: only the facts they report are used, and each part is weighed here.
 // Unknowns score low rather than high: a coin has to show its safety to earn the points.
 export function grade(r){
- const a=r.assessment||{},parts=[],add=(label,pts,max,note)=>parts.push({label,pts:Math.round(pts*10)/10,max,note});
+ const a=r.assessment||{},parts=[],seen=r.seen||{},add=(label,pts,max,note)=>parts.push({label,pts:Math.round(Math.max(0,Math.min(max,pts))*10)/10,max,note});
+ const step=(v,...rows)=>{for(const [min,pts] of rows)if(v>=min)return pts;return 0};
  const flagged=r.checks.filter(x=>x[1]==='Flagged').length,unknown=r.checks.filter(x=>x[1]==='Unknown').length;
  const danger=/^Avoid/.test(a.verdict||'');
- add('Contract safety',danger?0:Math.max(0,2-flagged*.6-unknown*.2),2,danger?'Dangerous permission or rug flag':flagged?flagged+' flag'+(flagged>1?'s':'')+' raised':unknown?unknown+' check'+(unknown>1?'s':'')+' unavailable':'No flags in the checks');
- const liq=+r.liq||0;add('Liquidity',liq>=250e3?2:liq>=100e3?1.6:liq>=50e3?1.2:liq>=25e3?.8:liq>=10e3?.4:0,2,liq?'$'+Math.round(liq).toLocaleString('en-US')+' in the main pool':'No liquidity reported');
- const lp=r.lpLocked;add('Liquidity locked or burned',lp==null?.3:lp>=95?1.5:lp>=80?1.1:lp>=50?.6:0,1.5,lp==null?'Lock status unknown':Math.round(lp)+'% locked or burned');
- const top=a.topOutside;add('Holder spread',top==null?.4:top<15?1.5:top<25?1.1:top<40?.6:top<55?.2:0,1.5,top==null?'Top holders unavailable':'Top 10 wallets (not pools or burn) hold '+top.toFixed(1)+'%');
- const age=r.launched?(Date.now()-r.launched)/864e5:null;add('Age',age==null?.2:age>=180?1:age>=60?.8:age>=21?.6:age>=7?.35:.1,1,age==null?'Launch date unknown':'Pool opened '+(age<1?'today':Math.floor(age)+' days ago'));
- const tx=(+r.buys||0)+(+r.sells||0),turn=liq?(+r.vol24||0)/liq:0;add('Trading activity',tx>=1000&&turn>=.2?1:tx>=200&&turn>=.05?.6:tx>=30?.3:0,1,tx.toLocaleString('en-US')+' trades in 24h');
- const site=r.links?.some(x=>/website/i.test(x.label)),social=r.links?.some(x=>!/website/i.test(x.label));add('Website and socials',(site?.5:0)+(social?.5:0),1,site&&social?'Website and socials listed':site?'Website only':social?'Socials only':'None listed on DEX Screener');
- let score=parts.reduce((n,x)=>n+x.pts,0);
+ add('Contract safety',danger?0:2-flagged*.6-unknown*.2,2,danger?'Dangerous permission or rug flag':flagged?flagged+' flag'+(flagged>1?'s':'')+' raised':unknown?unknown+' check'+(unknown>1?'s':'')+' unavailable':seen.sale?.trap===false?'No flags, and a test sale went through':'No flags in the checks');
+ const liq=+r.liq||0;add('Liquidity',step(liq,[250e3,1.5],[100e3,1.2],[50e3,.9],[25e3,.6],[10e3,.3]),1.5,liq?'$'+Math.round(liq).toLocaleString('en-US')+' in the main pool':'No liquidity reported');
+ const lp=r.lpLocked,all=r.lockedAll,split=lp!=null&&all!=null&&lp-all>=20;
+ add('Liquidity locked or burned',lp==null?.3:step(lp,[95,1.5],[80,1.1],[50,.6])-(split&&all<50?.3:0),1.5,lp==null?'Lock status unknown':Math.round(lp)+(lp===all?'% of all its liquidity':'% of the main pool')+(split?', '+Math.round(all)+'% across all pools':''));
+ const top=a.topOutside,group=r.linked?.pct>=20?r.linked:null;
+ add('Holder spread',(top==null?.4:top<15?1.5:top<25?1.1:top<40?.6:top<55?.2:0)-(group?.4:0),1.5,(top==null?'Top holders unavailable':'Top 10 wallets (not pools or burn) hold '+top.toFixed(1)+'%')+(group?'. '+group.wallets.toLocaleString('en-US')+' wallets that look linked hold '+group.pct.toFixed(0)+'%':''));
+ const age=r.launched?(Date.now()-r.launched)/864e5:null;add('Age',age==null?.2:step(age,[180,1],[60,.8],[21,.6],[7,.35],[0,.1]),1,age==null?'Launch date unknown':'Pool opened '+(age<1?'today':Math.floor(age)+' days ago'));
+ const tx=(+r.buys||0)+(+r.sells||0),turn=liq?(+r.vol24||0)/liq:0,real=seen.solana?.real;
+ add('Real trading',(tx>=1000&&turn>=.2?1.25:tx>=200&&turn>=.05?.8:tx>=30?.35:0)*(real==null?1:.5+.5*Math.min(1,real/40)),1.25,tx.toLocaleString('en-US')+' trades in 24h'+(real==null?'':', '+real.toFixed(0)+'% of the volume looks like real people'));
+ const known=(r.days||[]).filter(x=>x.length>=6),high=known.length?Math.max(...known.map(x=>x[2]),r.px):null,off=high&&known.length>=5?100*(1-r.px/high):null;
+ const noChart=r.answered?.GeckoTerminal===false;
+ add('Price trend',off==null?(noChart?.75:.2):off<25?.75:off<50?.5:off<75?.25:0,.75,off==null?(noChart?'Daily prices did not load, so this part is left out':'Too little price history'):off<1?'At its high for the last '+known.length+' days':off.toFixed(0)+'% below its high of the last '+known.length+' days');
+ const site=!!(r.links?.some(x=>/website/i.test(x.label))||seen.listing?.site),social=!!(r.links?.some(x=>!/website/i.test(x.label))||seen.listing?.twitter||seen.solana?.twitter),listed=!!(seen.solana?.verified||seen.listing?.coingecko);
+ add('Known project',(site?.15:0)+(social?.15:0)+(listed?.2:0),.5,[site&&'website',social&&'socials',seen.listing?.coingecko&&'on CoinGecko',seen.solana?.verified&&'verified by Jupiter'].filter(Boolean).join(', ').replace(/^./,x=>x.toUpperCase())||'No website, socials or listings found');
+ if(noChart&&off==null){const p=parts.find(x=>x.label==='Price trend');p.pts=0;p.max=0}   // not the coin's fault: score it on the rest
+ const outOf=parts.reduce((n,x)=>n+x.max,0);
+ let score=parts.reduce((n,x)=>n+x.pts,0)*10/outOf;
  const rugReasons=[];
  if(danger)rugReasons.push(...(a.reasons||[]).filter(x=>/honeypot|sell|transfers blocked|owner can change|buying blocked|freeze|rug/i.test(x)));
  if(liq<5000)rugReasons.push('Almost no liquidity to sell into');
@@ -117,7 +156,19 @@ export function grade(r){
  const label=rug==='Fail'?'Likely rug or trap':score>=8?'Strong for a memecoin':score>=6.5?'Decent':score>=4.5?'Risky':'High risk';
  // GoPlus and RugCheck feed the score. When one does not answer the score drops, so say it is not final.
  const missing=['GoPlus','RugCheck'].filter(k=>r.answered?.[k]===false);
- return {missing,score,label,rug,rugReasons:[...new Set(rugReasons.length?rugReasons:caution)],parts}
+ return {missing,score,label,rug,rugReasons:[...new Set(rugReasons.length?rugReasons:caution)],parts,take:opinion(r,parts,{rug,off,real,group,split,all})}
+}
+// The reasoning in a few plain sentences: what carries the score, what holds it back, and where the sites disagree.
+function opinion(r,parts,x){
+ const low=k=>k[0].toLowerCase()+k.slice(1),part=n=>parts.find(p=>p.label===n),out=[],good=parts.filter(p=>p.max>=1&&p.pts>=p.max*.8).map(p=>low(p.label)),bad=parts.filter(p=>p.max>0&&p.pts<=p.max*.45).map(p=>low(p.label));
+ out.push(x.rug==='Fail'?'I would stay away from this one. A check found something that can cost you the whole position.':(good.length?'Strongest: '+good.slice(0,3).join(', ')+'.':'Nothing here stands out as strong.')+(bad.length?' Weakest: '+bad.slice(0,3).join(', ')+'.':''));
+ if(x.real!=null&&x.real<15)out.push('Only '+x.real.toFixed(0)+'% of the day\'s volume looks like real people to Jupiter. The rest looks like bots, so the activity is weaker than it seems.');
+ if(x.split)out.push('The main pool is locked, but only '+Math.round(x.all)+'% of the liquidity across all pools is. The rest can leave.');
+ if(x.group)out.push('RugCheck links '+x.group.wallets.toLocaleString('en-US')+' wallets holding '+x.group.pct.toFixed(0)+'% together. That can be one team, an exchange or an airdrop.');
+ if(x.off>=75)out.push('It has already lost '+x.off.toFixed(0)+'% from its recent high.');
+ if(r.seen?.ads?.boosts>0&&part('Real trading').pts<.7)out.push('Its DEX Screener boosts are paid ads, not interest.');
+ const made=r.seen?.solana?.made;if(made>=20&&made<1000)out.push('Its developer has launched '+made+' coins. Serial launchers usually abandon most of them.');
+ return out.slice(0,5)
 }
 
 const explorers={ethereum:'etherscan.io',bsc:'bscscan.com',base:'basescan.org',solana:'solscan.io',robinhood:'www.robinscan.com',arbitrum:'arbiscan.io',polygon:'polygonscan.com'};

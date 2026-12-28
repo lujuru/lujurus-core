@@ -3,6 +3,7 @@
 import { inspect } from './token-check.mjs';
 import { sheet, colors as C, money, pct } from './cards.mjs';
 import { readPicture } from './pictures.mjs';
+import { story } from './story.mjs';
 
 export const NETWORKS = [['auto', 'Auto-detect'], ['solana', 'Solana'], ['robinhood', 'Robinhood'], ['bsc', 'BNB Chain'], ['base', 'Base'], ['ethereum', 'Ethereum'], ['arbitrum', 'Arbitrum'], ['polygon', 'Polygon']];
 const netName = id => NETWORKS.find(n => n[0] === id)?.[1] || id;
@@ -36,13 +37,19 @@ export async function look(address, network = 'auto', now = Date.now(), limit = 
     const again = await inspect(r.addr, r.chain).catch(() => null);
     if (again?.grade && again.grade.missing.length < r.grade.missing.length) Object.assign(r, again, again.answered.GeckoTerminal ? {} : { days: r.days, answered: { ...again.answered, GeckoTerminal: r.answered.GeckoTerminal } });
   }
-  r.logo = r.image ? await logo(r.image) : null;
+  // The narrative may be slow. The report never waits more than 16 seconds for it.
+  [r.logo, r.story] = await Promise.all([r.image ? logo(r.image) : null, Promise.race([story(r).catch(() => null), new Promise(f => setTimeout(f, 16e3, null).unref())])]);
   for (const [k, x] of saved) if (now - x.at > KEEP) saved.delete(k);
   while (saved.size > 40) saved.delete(saved.keys().next().value);
   saved.set(key, { at: now, r }); saved.set(r.chain + '|' + r.addr, { at: now, r });
   return r;
 }
 
+// Only what needs a look gets its own line; everything that passed is one sentence.
+const checkBlocks = checks => {
+  const ok = checks.filter(x => x[1] === 'Not flagged').map(x => x[0]), rest = checks.filter(x => x[1] !== 'Not flagged').sort((a, b) => (b[1] === 'Flagged') - (a[1] === 'Flagged'));
+  return [rest.length && { rows: rest.map(([k, v]) => [k, v === 'Flagged' ? 'Yes, be careful' : v === 'Unknown' ? 'Could not check' : v, v === 'Flagged' ? C.down : C.ink2]) }, ok.length && { text: `Checked and clear (${ok.length}): ${ok.join(', ').toLowerCase()}.`, font: 'sans16', color: C.up }].filter(Boolean);
+};
 const usd = n => money(n, 0), short = a => a ? a.slice(0, 6) + '…' + a.slice(-4) : 'Unknown';
 const px = n => '$' + Number(n).toLocaleString('en-US', { maximumSignificantDigits: 6, maximumFractionDigits: 20 });
 export function researchCards(r, page = 'report') {
@@ -51,7 +58,7 @@ export function researchCards(r, page = 'report') {
     { text: a.verdict, font: 'bold22', color: /^Avoid/.test(a.verdict) ? C.down : C.ink },
     a.reasons?.length && { list: a.reasons.slice(0, 8) }, a.gaps?.length && { text: 'Missing evidence: ' + a.gaps.join(', '), font: 'sans16' },
     { text: a.gaps?.length || a.reasons?.length ? 'I would hold off until the risks and missing checks are resolved.' : 'I would verify liquidity locks and test sellability before considering a purchase.', font: 'sans16' },
-    { head: 'Contract checks' }, { rows: r.checks.map(([k, v]) => [k, v, v === 'Flagged' ? C.down : v === 'Not flagged' ? C.up : C.ink2]) }] });
+    { head: 'Contract checks' }, ...checkBlocks(r.checks)] });
   if (page === 'holders') return sheet({ ...top, foot, blocks: [
     { text: a.total == null ? 'Top holders unavailable' : `Largest ${a.holders.length} accounts hold ${a.total.toFixed(2)}% of supply`, font: 'bold22', color: C.ink },
     a.holderCount && { text: `${a.holderCount.toLocaleString('en-US')} holders · from ${a.holderSource}`, font: 'sans16' },
@@ -65,7 +72,7 @@ export function researchCards(r, page = 'report') {
       { text: full ? 'Past range, not a prediction.' : r.answered.GeckoTerminal ? 'Too few days for a price range. Grey bars have no data.' : 'GeckoTerminal, the source for daily prices, did not answer. Try again in a few minutes.', font: 'sans16', color: C.ink3 }] });
   }
   if (page === 'score') return sheet({ ...top, side: `${g.score}/10`, foot, blocks: [
-    { rows: g.parts.map(p => [p.label, `${p.pts}/${p.max}`, p.pts >= p.max * 0.7 ? C.up : p.pts <= p.max * 0.25 ? C.down : C.ink, p.note]) },
+    { rows: g.parts.map(p => [p.label, p.max ? `${p.pts}/${p.max}` : 'left out', p.pts >= p.max * 0.7 ? C.up : p.pts <= p.max * 0.25 ? C.down : C.ink, p.note]) },
     { text: Object.entries(r.answered).filter(([, v]) => v !== null).map(([k, v]) => k + (v ? ' answered' : ' did not answer')).join(' · '), font: 'sans16', color: C.ink3 },
     { text: 'Unknowns score low on purpose. A good score is not a guarantee.', font: 'sans16', color: C.ink3 }] });
   const age = r.launched ? Math.floor((Date.now() - r.launched) / 864e5) : null;
@@ -73,6 +80,8 @@ export function researchCards(r, page = 'report') {
     { report: { logo: r.logo, score: g.score, name: r.name, label: g.label, rug: g.rug } },
     g.missing?.length && { text: `Not final: ${g.missing.join(' and ')} did not answer, so this score is lower than a full check would give. Ask again in a minute.`, font: 'sans16' },
     g.rugReasons.length ? { list: g.rugReasons.slice(0, 5) } : { text: 'No rug signals in the checks that could be read.' },
+    ...(r.story ? [{ head: 'The story' }, { text: r.story.text }, { text: r.story.who.join(' '), font: 'sans16', color: C.ink3 }] : []),
+    ...(g.take?.length ? [{ head: 'My read' }, { text: g.take.join(' ') }, { head: 'Numbers' }] : []),
     { facts: [['Price', px(r.px)], ['Launched', r.launched ? new Date(r.launched).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) + (age < 1 ? ' · today' : ` · ${age}d ago`) : 'Unknown'],
       ['Market cap', r.cap ? usd(r.cap) : 'Unknown'], ['Liquidity', usd(r.liq)], ['Liquidity locked', r.lpLocked == null ? 'Unknown' : Math.round(r.lpLocked) + '%'], ['Holders', a.holderCount ? a.holderCount.toLocaleString('en-US') : 'Unknown'],
       ['Top 10, no pools', a.topOutside == null ? 'Unknown' : a.topOutside.toFixed(1) + '%'], ['24h volume', r.vol24 ? usd(r.vol24) + (r.chg24 != null ? ' · ' + pct(r.chg24) : '') : 'Unknown', undefined],
