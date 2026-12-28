@@ -121,3 +121,15 @@ test('an answer Discord refuses is tried again, then sent without the picture, a
     kv.set('commands-pending', [{ at: Date.now() - 20 * 60e3, i: { token: 'old' } }]); seen.length = 0; await c.finishPending(); assert.equal(seen.length, 0);
   } finally { globalThis.fetch = real; }
 });
+
+test('every answer also works the way the server runs it, with cards drawn in the background', async () => {
+  const { drawInBackground, drawn } = await import('../drawing.mjs'), { isJpeg } = await import('../pictures.mjs');
+  const { lessonsCard } = await import('../debrief.mjs'), { report } = await import('../study.mjs'), { soldCards, findings } = await import('../aftermath.mjs');
+  drawInBackground();
+  try {
+    const id = add('BG'); add('BG2');
+    const all = { positions: c.positionsMessage(), one: c.positionsMessage(id), why: c.whyMessage(id), bots: await c.botsMessage(), bot: await c.botsMessage('scanner'), coin: await c.coinMessage('T'), lessons: lessonsCard(), report: report(), sold: { files: soldCards(findings()) } };
+    for (const [k, m] of Object.entries(all)) { const out = await drawn(m.files); assert.ok(out.length >= 1 && out.every(isJpeg), k); }
+    assert.equal((await drawn(all.positions.files)).length, 2);
+  } finally { drawInBackground(false); }
+});

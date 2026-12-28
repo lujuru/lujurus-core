@@ -66,7 +66,7 @@ export function positionsMessage(id = null, logo = null) {
   rows.push(row(...(p.decision_id ? [button('Why it bought', 'why:' + p.id, 1)] : []), copyButton(p.token), button('Refresh', 'pos:' + p.id), dex(p)));
   const all = open.length > 1 ? sheet({ kicker: 'Paper desk', title: `${open.length} open positions`, side: signed(open.reduce((n, x) => n + x.pnl, 0)), sideColor: tone(open.reduce((n, x) => n + x.pnl, 0)), foot: 'Simulated paper trades', blocks: [
     { rows: list.map(x => [`${coinLabel(x)} · ${laneName(x.lane)}`, profit(x), tone(x.pnl)]) }, open.length > list.length && { text: `and ${open.length - list.length} more in the menu${open.length > MENU ? ' and on the site' : ''}`, font: 'sans16' }] }) : [];
-  return { files: [positionCard(p, { logo, record: laneStats(p.lane) }), ...all], color: p.pnl >= 0 ? GREEN : RED, alt: `${p.symbol}, ${laneName(p.lane)} lane: ${profit(p)}. ${open.length} open.`, components: rows };
+  return { files: [positionCard(p, { logo, record: laneStats(p.lane) }), all].flat(), color: p.pnl >= 0 ? GREEN : RED, alt: `${p.symbol}, ${laneName(p.lane)} lane: ${profit(p)}. ${open.length} open.`, components: rows };
 }
 
 export function whyMessage(posId) {
@@ -139,7 +139,7 @@ function reasoning(d, p = null, intro = null) {
     intro && { text: intro, font: 'sans16' }, lane && { text: lane, font: 'sans16' }, { rule: true }, { steps },
     lanes.length && { head: 'Lanes and Risk' }, lanes.length && { rows: lanes.map(([k, v]) => [laneName(k), '', null, String(v), C.lane[k] || C.ink3]) },
     { head: 'What happened next' }, { cols: 3, facts: after.map(([l, v]) => [l, move(v), tone(v || 0)]) }, { text: ending, font: 'sans16' },
-    trades.length && { head: 'Trades from this decision' }, trades.length && { rows: trades.map(t => [`${laneName(t.lane)} · ${money(t.cost_usd)} in`, profit(t), tone(t.pnl), t.status === 'open' ? 'Still open' : 'Sold: ' + t.exitText, C.lane[t.lane]]) }] }).slice(0, 10);
+    trades.length && { head: 'Trades from this decision' }, trades.length && { rows: trades.map(t => [`${laneName(t.lane)} · ${money(t.cost_usd)} in`, profit(t), tone(t.pnl), t.status === 'open' ? 'Still open' : 'Sold: ' + t.exitText, C.lane[t.lane]]) }] });
   return { files, color: BLUE, alt: clip(`${d.symbol}: ${d.verdict}, score ${d.score}. ${intro || lane || ''} ${steps.map(s => s.name + ': ' + s.text).join(' ')}`, 1000), components: [row(copyButton(d.token), button('Research this coin', `r:report:${d.chain}:${d.token}`), dex(d)), ...(links.length ? [row(...links.map(l => link(l.title || 'Source', l.url)))] : [])] };
 }
 
@@ -204,7 +204,7 @@ export function answer(i, owner = kv.get('ping-user', null)) {
 const HEADERS = { 'User-Agent': 'DiscordBot (https://github.com/lujuru/lujurus-core, 1.0)' };
 const wait = ms => new Promise(r => setTimeout(r, ms));
 async function fill(i, message, tries = 4) {
-  const { alt, color, components = [], content = '' } = message, files = await drawn(message.files), name = k => asFile(files[k], `card-${k}.png`).name;
+  const { alt, color, components = [], content = '' } = message, files = (await drawn(message.files)).slice(0, 10), name = k => asFile(files[k], `card-${k}.png`).name;
   const json = JSON.stringify({ content, components, allowed_mentions: { parse: [] }, embeds: files.map((_, k) => ({ color, image: { url: 'attachment://' + name(k) } })), attachments: files.map((_, k) => ({ id: k, filename: name(k), description: k ? undefined : clip(alt, 1000) })) });
   for (let n = 1; ; n++) {
     let send = json, headers = { ...HEADERS, 'Content-Type': 'application/json' };
