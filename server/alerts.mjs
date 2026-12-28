@@ -72,7 +72,7 @@ async function pump() {
   try {
     while (queue.length) {
       const job = queue[0];
-      try { const { msg, png, filename, to } = await job(); await send(msg, png, filename, to); queue.shift(); me?.done(`Sent ${filename}`); }
+      try { const { msg, png, filename, to } = await job(); await send(msg, png, filename, to); queue.shift(); job.sent?.(); me?.done(`Sent ${filename}`); }
       catch (e) {
         if (e.wait || e.transient) {
           job.retries = (job.retries || 0) + 1;
@@ -238,8 +238,8 @@ export function startAlerts() {
     if (!kv.get('ping-user', null)) setTimeout(findOwner, 5e3).unref();
   }
   // John asked on Dec 28 why it buys less. One report, sent once; /bots shows the same any time.
-  if (token && !kv.get('buying-told', false)) setTimeout(() => { if (enqueue(async () => { const m = buyingMessage(); return { png: m.files, filename: 'buying.png', msg: { alt: m.alt, embed: { color: 0x075abe } } }; })) kv.set('buying-told', true); }, 60e3).unref();
-  if (token) startAftermath({ post: cards => enqueue(async () => ({ png: cards(), filename: 'after-the-sale.png', msg: { embed: { color: 0x075abe } } })) });
+  if (token && !kv.get('buying-sent', false)) setTimeout(() => enqueue(Object.assign(async () => { const m = buyingMessage(); return { png: m.files, filename: 'buying.png', msg: { alt: m.alt, embed: { color: 0x075abe } } }; }, { sent: () => kv.set('buying-sent', true) })), 60e3).unref();
+  if (token) startAftermath({ post: (cards, sent) => enqueue(Object.assign(async () => ({ png: cards(), filename: 'after-the-sale.png', msg: { embed: { color: 0x075abe } } }), { sent })) });
   // Start from now: never flood the channel with old trades.
   // One card by itself after this update, so John can see alerts reach Discord without pressing anything.
   // It shows the real results so far. Sent once; a later restart does not repeat it.

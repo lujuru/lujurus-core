@@ -12,6 +12,7 @@ import { startManager, closeByYou } from './manager.mjs';
 import { startBrain, relearn } from './brain.mjs';
 import { startBackup, backups, reviewText } from './backup.mjs';
 import { audit } from './audit.mjs';
+import { replaceToken } from './token.mjs';
 import { startAlerts, alertStatus, saveAlerts, testAlert, alertPreview } from './alerts.mjs';
 
 export const DESK_BOTS = ['bridge', 'scanner', 'analyst', 'risk', 'executor', 'manager', 'brain', 'backup', 'alerts'];
@@ -171,6 +172,7 @@ export async function traderApi(method, pathname, query, body) {
   if (method === 'POST') {
     if (p === '/settings') { const r = saveSettings(body || {}); return [r.error ? 400 : 200, r]; }
     if (p === '/alerts') return [200, { settings: saveAlerts(body || {}) }];
+    if (p === '/alerts/token') { const r = await replaceToken(body?.token); return [r.error ? 400 : 200, r]; }
     if (p === '/alerts/test') { if (!process.env.DISCORD_TOKEN) return [400, { error: 'DISCORD_TOKEN is not set on the server.' }]; return [200, testAlert()]; }
     if (p === '/control') {
       const a = body && body.action;

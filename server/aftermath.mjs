@@ -94,10 +94,10 @@ export function soldCards(f = findings()) {
 
 export function startAftermath({ post }) {
   table();
-  let busy = false;
+  let busy = false, tried = 0;
   setInterval(async () => {
     if (busy) return; busy = true;
-    try { const more = await step(); if (!more && !kv.get('after-sale-told', false) && findings().checked && post(() => soldCards())) kv.set('after-sale-told', true); }
+    try { const more = await step(); if (!more && !kv.get('after-sale-sent', false) && Date.now() - tried > 30 * 60e3 && findings().checked) { tried = Date.now(); post(() => soldCards(), () => kv.set('after-sale-sent', true)); } }
     catch (e) { console.error('after-sale check', e.message); }
     finally { busy = false; }
   }, 30e3).unref();

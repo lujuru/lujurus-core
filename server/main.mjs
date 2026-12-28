@@ -15,11 +15,13 @@ import { startResearch, findings } from './research.mjs';
 import { startDesk, traderApi } from './bridge.mjs';
 import { startCommands, interactions } from './commands.mjs';
 import { inspectFor } from './lookup.mjs';
+import { loadToken } from './token.mjs';
 
 const PORT = +process.env.PORT || 8080;
 const DATA = process.env.DATA_DIR || '/srv/lujurus/data';
 const started = Date.now();
 
+loadToken(DATA);
 const env = { ...process.env, CORE_TRUSTED: true };
 env.DISCORD = new Namespace(DiscordArchive, env, path.join(DATA, 'objects'));
 // The fitting room was removed from HQ (Dec 12). Its stored wardrobe, photos, and looks are deleted for good.
