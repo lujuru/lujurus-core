@@ -11,7 +11,7 @@
 //   its own price history per coin, so the Analyst can see the move without waiting for a chart warm-up.
 //   Coins that drop off every list for 6 hours leave the pool, unless a lane holds them.
 import { bot, post } from './bots.mjs';
-import { db, get, pairs, settings, running, log, CHAINS, num, wakingUp, OLD_MAX_DAYS } from './desk.mjs';
+import { db, get, pairs, settings, running, log, CHAINS, num, wakingUp } from './desk.mjs';
 
 const ROUND = 60e3, META_EVERY = 2 * 60e3, TREND_EVERY = 5 * 60e3, KEEP_MS = 6 * 3600e3, SAMPLES = 180;
 let me = null, lastMeta = 0, lastPump = 0;
@@ -62,7 +62,7 @@ async function discover(s) {
   for (const chain of turn(lastBusy, s.chains, 55e3, now)) {
     const pads = PADS[chain] || [], page = busyPage[chain] = (busyPage[chain] || 0) % (BUSY_PAGES + pads.length) + 1, pad = pads[page - BUSY_PAGES - 1];
     for (const p of await pools(chain, pad ? `dexes/${pad}/pools?page=1&sort=h24_volume_usd_desc` : `pools?page=${page}&sort=h24_tx_count_desc`, 'busiest pools'))
-      if (p.liq >= s.minLiquidity / 2 && !(now - p.born > OLD_MAX_DAYS * 864e5)) add(chain, p.token, pad ? 'launchpad' : 'busy pool');
+      if (p.liq >= s.minLiquidity / 2) add(chain, p.token, pad ? 'launchpad' : 'busy pool');
   }
   if (s.chains.includes('solana') && now - lastPump > PUMP_EVERY) {
     lastPump = now;
@@ -91,15 +91,14 @@ async function discover(s) {
 }
 
 // Older coins that trade again. Two free ways to notice them: GeckoTerminal's fastest risers of the last hour, and
-// coins this Scanner saw before with real liquidity and socials. Only coins past Main's age limit are added here.
-const COMEBACK_EVERY = 5 * 60e3, RECHECK = 300;
+// coins this Scanner saw before with real liquidity and socials. Any age: a coin can sit still for months and then go.
+const COMEBACK_EVERY = 5 * 60e3, RECHECK = 900, REMEMBER = 3000, flips = {};
 export async function comebacks(s, add, force = false) {
   const now = Date.now(), limit = s.maxAgeHours * 3600e3;
-  if (!s.lanes.revival) return;
-  const old = created => created && now - created > limit && now - created <= OLD_MAX_DAYS * 864e5;
+  const old = created => created && now - created > limit;
   for (const chain of force ? s.chains : turn(lastComeback, s.chains, COMEBACK_EVERY, now)) {
-    for (const p of await pools(chain, 'trending_pools?page=1&duration=1h', 'risers')) if (old(p.born)) add(chain, p.token, 'rising again');
-    const rows = db.prepare("SELECT key, token FROM known WHERE chain = ? AND created < ? AND created >= ? AND key NOT IN (SELECT key FROM candidates) ORDER BY checked LIMIT ?").all(chain, now - limit, now - OLD_MAX_DAYS * 864e5, RECHECK);
+    for (const p of await pools(chain, `trending_pools?page=1&duration=${(flips[chain] = !flips[chain]) ? '1h' : '5m'}`, 'risers')) if (old(p.born)) add(chain, p.token, 'rising again');
+    const rows = db.prepare("SELECT key, token FROM known WHERE chain = ? AND created < ? AND key NOT IN (SELECT key FROM candidates) ORDER BY checked LIMIT ?").all(chain, now - limit, RECHECK);
     if (!rows.length) continue;
     try {
       const got = await pairs(chain, rows.map(r => r.token), me);
@@ -110,7 +109,7 @@ export async function comebacks(s, add, force = false) {
       }
     } catch (e) { if (!e.budget && !e.refused) me.fail(e, 'Older coins did not refresh'); }
   }
-  db.prepare('DELETE FROM known WHERE created < ?').run(now - OLD_MAX_DAYS * 864e5);
+  for (const chain of s.chains) db.prepare('DELETE FROM known WHERE chain = ? AND key NOT IN (SELECT key FROM known WHERE chain = ? ORDER BY seen DESC LIMIT ?)').run(chain, chain, REMEMBER);
 }
 // Worth remembering: real liquidity, a real size and someone behind it.
 const remember = (r, d, now) => { if (d.created && d.liq >= 25e3 && d.mcap >= 100e3 && d.socials >= 1) db.prepare('INSERT INTO known (key, chain, token, seen, created) VALUES (?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET seen = excluded.seen').run(r.key, r.chain, r.token, now, d.created); };

@@ -19,7 +19,7 @@ globalThis.fetch = async (u, o) => {
   u = String(u); const J = x => Response.json(x);
   if (u.includes('discord.com')) { sent.push(JSON.parse(o.body.get('payload_json'))); return J({}); }
   if (u.includes('token-boosts/latest')) return J([{ chainId: 'solana', tokenAddress: coins.DOG.t }]);
-  if (u.includes('duration=1h')) return J({ data: ['SKY', 'OLD', 'DOG'].map(s => ({ attributes: { pool_created_at: new Date(now - coins[s].age).toISOString() }, relationships: { base_token: { data: { id: 'solana_' + coins[s].t } } } })) });
+  if (u.includes('duration=')) return J({ data: ['SKY', 'OLD', 'DOG'].map(s => ({ attributes: { pool_created_at: new Date(now - coins[s].age).toISOString() }, relationships: { base_token: { data: { id: 'solana_' + coins[s].t } } } })) });
   if (u.includes('tokens/v1/solana/')) return J(u.split('solana/')[1].split(',').map(by).filter(Boolean).map(([s, c]) => pair(s, c)));
   if (u.includes('/ohlcv/')) { const c = coins[u.match(/pools\/P(\w+)/)[1]]; return J({ data: { attributes: { ohlcv_list: Array.from({ length: 90 }, (_, i) => { const back = 89 - i, p = c.price * (1 - back * 0.004); return [Math.floor(Date.now() / 1000) - back * 60, p, p * 1.001, p * 0.998, p, back < 10 ? 3000 : 800]; }) } } }); }
   if (u.includes('rugcheck')) return J({ risks: [], topHolders: Array.from({ length: 10 }, (_, i) => ({ address: 'h' + i, pct: 1.5 })), totalHolders: 4000, token: { supply: 1e9 }, creatorBalance: 0, markets: [{ lp: { lpLockedPct: 100 } }] });
@@ -38,18 +38,18 @@ const open = () => db.prepare("SELECT lane, symbol FROM positions WHERE status =
 test('each coin reaches the right lanes, and no others', async () => {
   await scan(); await think(); await risk(); await fill();
   const d = s => db.prepare('SELECT * FROM decisions WHERE symbol = ? ORDER BY id DESC').get(s);
-  assert.equal(d('DOG').verdict, 'BUY', d('DOG').steps); assert.equal(d('SKY').verdict, 'WATCH', d('SKY').steps); assert.match(d('SKY').steps, /only Revival may buy it/);
+  assert.equal(d('DOG').verdict, 'BUY', d('DOG').steps); assert.equal(d('SKY').verdict, 'BUY', d('SKY').steps); assert.match(d('SKY').steps, /-day-old coin that just started moving/);
   assert.equal(d('OLD'), undefined);
-  const got = open(); for (const x of ['main DOG', 'runner DOG', 'revival SKY']) assert.ok(got.includes(x), got.join());
-  assert.deepEqual(got.filter(x => x.endsWith('SKY')), ['revival SKY'], 'an old coin never reaches Main, Momentum or Random');
+  const got = open(); for (const x of ['main DOG', 'runner DOG', 'main SKY', 'runner SKY', 'revival SKY']) assert.ok(got.includes(x), got.join());
+  assert.ok(!got.includes('revival DOG'), 'Revival takes older coins only');
 });
 test('Discord, HQ and the commands agree about it', async () => {
   const [, hq] = await traderApi('GET', '/api/trader/positions', new URLSearchParams('status=open'));
-  const sky = hq.positions.find(p => p.symbol === 'SKY'); assert.deepEqual(sky.rules, { stopLossPct: 15, tp1Pct: 100 });
+  const sky = hq.positions.find(p => p.symbol === 'SKY' && p.lane === 'revival'); assert.deepEqual(sky.rules, { stopLossPct: 15, tp1Pct: 100 });
   const m = c.positionsMessage(sky.id); assert.ok(m.files.length && /SKY, Revival lane/.test(m.alt));
-  assert.match(c.whyMessage(sky.id).alt, /older coin waking up/);
+  assert.match(c.whyMessage(sky.id).alt, /older coin that suddenly moves/);
   assert.match((await c.coinMessage(coins.SKY.t)).alt, /^SKY/);
-  assert.match((await c.coinMessage(coins.OLD.t)).alt, /not waking up/);
+  assert.match((await c.coinMessage(coins.OLD.t)).alt, /not moving right now/);
   assert.equal((await c.botsMessage()).components[0].components[0].options.length, 10);
   const [, o] = await traderApi('GET', '/api/trader', new URLSearchParams()); assert.deepEqual(o.lanes.map(l => l.id), ['main', 'runner', 'revival', 'early', 'momentum', 'random']);
   assert.ok((await alerts.tradeJob('buy', sky.id)()).png.length > 1000);
@@ -63,13 +63,13 @@ test('on a 4x run Main sells while Runner and Revival keep riding, then lock in 
   kv.set('channel-jobs', { w: { channels: { wins: '555' } } }); kv.set('ping-user', '77');
   const win = await alerts.winJob(pos('revival').id, Date.now())(); assert.equal(win.to, '555'); assert.match(win.msg.content, /^<@77> I sold SKY for \+\$/);
 });
-test('the Scanner notices a coin it once knew when it wakes up, and old coins stay out of the Brain', async () => {
+test('the Scanner notices a coin it once knew when it wakes up, and the Brain learns from old coins too', async () => {
   assert.ok(db.prepare("SELECT 1 FROM known WHERE token = ?").get(coins.SKY.t));
   db.exec('DELETE FROM candidates');
   const found = []; await (await import('../scanner.mjs')).comebacks(desk.settings(), (chain, token, why) => found.push(by(token)[0] + ' ' + why), true);
   assert.deepEqual(found.sort(), ['OLD rising again', 'SKY rising again', 'SKY waking up']);
   assert.equal(desk.wakingUp(pairSnap(coins.SKY)), true); assert.equal(desk.wakingUp(pairSnap(coins.OLD)), false);
   db.prepare("INSERT INTO decisions (at, chain, token, features, label, done) VALUES (?,'solana','a','{\"old\":true}',1,1), (?,'solana','b','{}',1,1)").run(now, now);
-  (await import('../brain.mjs')).relearn(); assert.equal(kv.get('brain').samples, db.prepare(`SELECT COUNT(*) n FROM decisions WHERE done = 1 AND label IS NOT NULL AND ${desk.NOT_OLD}`).get().n);
+  (await import('../brain.mjs')).relearn(); assert.equal(kv.get('brain').samples, db.prepare(`SELECT COUNT(*) n FROM decisions WHERE done = 1 AND label IS NOT NULL`).get().n);
 });
 const pairSnap = c => { const p = pair('X', c); return { liq: c.liq, vol: p.volume, tx: p.txns, pc: p.priceChange }; };

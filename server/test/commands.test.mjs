@@ -98,7 +98,7 @@ test('/coin explains the closest call, a refusal at the basics, or the rules for
     assert.match(await ask('hello'), /not a coin address/);
     assert.match(await ask(A), /no decision saved/);
     list = [{ chainId: 'solana', pairAddress: 'P', priceUsd: '1', baseToken: { address: A, symbol: 'SKY' }, pairCreatedAt: Date.now() - 14 * 864e5, marketCap: 3.8e6, liquidity: { usd: 140e3 } }];
-    assert.match(await ask(A), /14\.0 days old, cap \$3\.80M[\s\S]*4-day limit, so only Revival/);
+    assert.match(await ask(A), /14\.0 days old, cap \$3\.80M[\s\S]*over 4 days old must be moving right now/);
     db.prepare("INSERT INTO candidates (key, chain, token, symbol, first_seen, last_seen, checked_at, verdict, note) VALUES (?,'solana',?,'SKY',?,?,?,'BASICS','older than 96 hours and not waking up')").run('solana:' + A, A, now, now, now);
     const no = await ask(A); assert.match(no, /refused at the basics.*not waking up/);
     const put = (verdict, score) => db.prepare("INSERT INTO decisions (at, chain, token, symbol, verdict, score, steps) VALUES (?,'solana',?,'SKY',?,?,?)").run(now, A, verdict, score, JSON.stringify([{ name: 'Basics', state: 'fail', text: 'Too thin.' }]));

@@ -1,18 +1,20 @@
 // Why the desk is or is not buying: the last 24 hours, against the week before. Shown under /bots.
 // Every coin counts once, at the check where it got furthest. It only reads.
-import { db, kv, settings, running, LANES, etDayStart, exitRules, health, NOT_OLD, parse } from './desk.mjs';
+import { db, kv, settings, running, LANES, etDayStart, exitRules, health, parse } from './desk.mjs';
 import { sheet, sinceText } from './cards.mjs';
 import { selling, untried } from './study.mjs';
 
 const DAY = 864e5;
-const REASONS = { chart: 'No chart yet', spike: 'Spiking, or already ran too far', safety: 'Failed the safety check', wait: 'Safety check did not load', setup: 'Good score, no clean entry', bench: 'Setup benched by the Brain', brain: 'Score lowered by the Brain', score: 'Score too low', limit: 'Wanted, but a limit said no', basics: 'Too small, thin or old', bought: 'Bought' };
-const RANK = ['basics', 'chart', 'spike', 'safety', 'wait', 'score', 'brain', 'setup', 'bench', 'limit', 'bought'];
+const REASONS = { chart: 'No chart yet', spike: 'Spiking, or already ran too far', safety: 'Failed the safety check', wait: 'Safety facts missing', life: 'Too few signs of life', rule: 'A rule from its own trades', setup: 'Good score, no clean entry', bench: 'Setup benched by the Brain', brain: 'Score lowered by the Brain', score: 'Score too low', limit: 'Wanted, but a limit said no', basics: 'Too small, thin or old', bought: 'Bought' };
+const RANK = ['basics', 'chart', 'spike', 'safety', 'wait', 'life', 'rule', 'score', 'brain', 'setup', 'bench', 'limit', 'bought'];
 export function gate(d, s) {
   const last = parse(d.steps, []).at(-1) || {}, text = last.text || '';
   if (d.taken) return 'bought';
   if (last.name === 'Basics') return 'basics';
   if (last.name === 'Chart') return /No candles/.test(text) ? 'chart' : 'spike';
   if (last.name === 'Safety') return last.state === 'fail' ? 'safety' : 'wait';
+  if (last.name === 'Life') return 'life';
+  if (last.name === 'Own trades') return 'rule';
   if (d.verdict === 'BUY' || /refused/.test(d.lanes || '')) return 'limit';
   if (/benched/.test(text)) return 'bench';
   if (d.score >= s.minScore) return 'setup';
@@ -20,7 +22,7 @@ export function gate(d, s) {
 }
 export function buying(now = Date.now()) {
   const s = settings(), best = new Map(), lost = {};
-  for (const d of db.prepare(`SELECT chain, token, symbol, verdict, score, base_score, steps, lanes, taken FROM decisions WHERE at > ? AND ${NOT_OLD}`).iterate(now - DAY)) {
+  for (const d of db.prepare(`SELECT chain, token, symbol, verdict, score, base_score, steps, lanes, taken FROM decisions WHERE at > ?`).iterate(now - DAY)) {
     const g = gate(d, s), k = d.chain + d.token, was = best.get(k);
     if (!was || RANK.indexOf(g) > RANK.indexOf(was)) best.set(k, g);
     for (const v of Object.values(parse(d.lanes, {}) || {})) if (/^refused: /.test(v)) { const why = v.slice(9).replace(/\d+ min ago/, 'recently').replace(/^\d+ open and \d+ pending/, 'full'); lost[why] = (lost[why] || 0) + 1; }

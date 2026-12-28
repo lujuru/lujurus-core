@@ -18,9 +18,10 @@
 import { stopped } from './debrief.mjs';
 import { bot, post } from './bots.mjs';
 import { newsItems } from './feeds.mjs';
+import { signsOfLife } from './life.mjs';
 import { fromTrades } from './hold.mjs';
 import { holdPoints } from './study.mjs';
-import { db, get, settings, running, log, kv, version, buckets, CHAINS, num, usd, rpc, wakingUp, OLD_MAX_DAYS, parse } from './desk.mjs';
+import { db, get, settings, running, log, kv, version, buckets, CHAINS, num, usd, rpc, wakingUp, parse } from './desk.mjs';
 
 const ROUND = 30e3, PER_ROUND = 8;
 const RECHECK = { BUY: 10 * 60e3, WATCH: 3 * 60e3, REJECT: 8 * 60e3, BASICS: 20 * 60e3 };
@@ -270,9 +271,8 @@ async function think(row, s, brain) {
   if (d.mcap != null && d.mcap > s.maxMcap) basics.push(`market cap ${usd(d.mcap)} is over ${usd(s.maxMcap)}`);
   if (ageMin != null && ageMin < s.minAgeMin) basics.push(`only ${Math.round(ageMin)} minutes old (minimum ${s.minAgeMin})`);
   if (ageMin != null && ageMin > s.maxAgeHours * 60) {
-    if (!s.lanes.revival || ageMin > OLD_MAX_DAYS * 1440) basics.push(`older than ${s.maxAgeHours} hours`);
-    else if (!wakingUp(d)) basics.push(`older than ${s.maxAgeHours} hours and not waking up`);
-    else f.old = true;   // only the Revival lane may buy it
+    if (wakingUp(d)) f.old = true;   // age is no limit, but an older coin must be moving now
+    else basics.push(`${Math.round(ageMin / 1440)} days old and not moving right now`);
   }
   if (buys >= 10 && sells === 0) basics.push('nobody has sold in the last hour (possible honeypot)');
   if (d.liq && d.mcap && d.liq / d.mcap < 0.03) basics.push('liquidity is under 3% of market cap, too thin to get out');
@@ -321,6 +321,10 @@ async function think(row, s, brain) {
   // It was drained in 3 minutes. Missing facts are not good news.
   const gap = unproven(row.chain, row.name, f, d.liq);
   if (gap) { const no = gap.fail; step('Safety', no ? 'fail' : 'wait', `${gap.text}.`); f.safety = no ? 'danger' : 'unknown'; f.blocked = gap.text; return done(no ? 'REJECT' : 'WATCH', score, (no ? 'failed safety: ' : '') + gap.text); }
+  const life = signsOfLife(d, f); f.life = life.n; f.picture = !!d.image;
+  if (!life.ok) { f.lifeless = true; f.blocked = `only ${life.n} of ${life.of} signs of life, ${life.need} needed${life.young ? ' under an hour old' : life.blank ? ' for a blank coin' : ''}`; step('Life', 'wait', `${f.blocked}. Missing: ${life.no.join(', ')}.`); return done('WATCH', score, f.blocked); }
+  f.early = life.young;
+  step('Life', 'ok', `${life.n} of ${life.of} signs of life: ${life.yes.join(', ')}.`);
   const rule = stopped(f);
   if (rule) { f.blocked = `my own trades: ${rule.lost} of ${rule.n} coins where ${rule.text} lost money`; step('Own trades', 'wait', `${rule.lost} of ${rule.n} coins where ${rule.text} lost money. Not bought.`); return done('WATCH', score, f.blocked); }
   step('Safety', safe.state === 'clean' ? 'ok' : 'warn', `${safe.source ? safe.source + ': ' : ''}${safe.detail}.`);
@@ -373,14 +377,13 @@ async function think(row, s, brain) {
   else if (benched && total >= s.minScore) { verdict = 'WATCH'; reason = `the Brain benched ${f.setup} setups (they keep losing)`; }
   else if (total >= s.minScore - 15) { verdict = 'WATCH'; reason = f.setup === 'none' && total >= s.minScore ? 'good score but no entry setup yet' : `score ${total}, needs ${s.minScore}`; }
   else { verdict = 'REJECT'; reason = `score ${total} is well under ${s.minScore}`; }
-  if (f.old && verdict === 'BUY') { f.revive = true; verdict = 'WATCH'; reason += `; too old for Main (over ${s.maxAgeHours} hours), so only Revival may buy it`; }
-  step('Decision', f.revive ? 'ok' : verdict === 'BUY' ? 'ok' : verdict === 'WATCH' ? 'wait' : 'fail', `${verdict}: ${reason}.`);
+  if (f.old) reason += `; a ${Math.round(ageMin / 1440)}-day-old coin that just started moving`;
+  step('Decision', verdict === 'BUY' ? 'ok' : verdict === 'WATCH' ? 'wait' : 'fail', `${verdict}: ${reason}.`);
   return { verdict, score: total, base, adj, reason, steps, features: f, price };
 }
 
 let busy = false;
-// A coin that just became good enough for Revival is new too, although its verdict stays WATCH.
-export const isNew = (last, out, now) => !last || last.verdict !== out.verdict || out.verdict === 'BUY' || (out.features.revive && !parse(last.features, {}).revive) || now - last.at >= 15 * 60e3;
+export const isNew = (last, out, now) => !last || last.verdict !== out.verdict || out.verdict === 'BUY' || now - last.at >= 15 * 60e3;
 
 export async function round() {
   if (busy) return;
@@ -395,10 +398,11 @@ async function cycle() {
   const s = settings(), now = Date.now(), v = version(s);
   const brain = kv.get('brain', null);
   // Due coins: never checked first, then attention (trending/boosted), then oldest check.
+  const older = s.maxAgeHours * 3600e3, moves = new Map(), moving = r => { if (!moves.has(r.key)) { const d = parse(r.data, {}); moves.set(r.key, d.created && now - d.created > older && wakingUp(d) ? 1 : 0); } return moves.get(r.key); };
   const rows = db.prepare('SELECT * FROM candidates WHERE data IS NOT NULL AND samples IS NOT NULL').all()
     .filter(r => s.chains.includes(r.chain) && freshSample(r.samples, now))
-    .filter(r => { const wait = r.verdict === 'BASICS' ? RECHECK.BASICS : RECHECK[r.verdict] || 0; return now - (r.checked_at || 0) >= wait; })
-    .sort((a, b) => (a.checked_at ? 1 : 0) - (b.checked_at ? 1 : 0) || (JSON.parse(b.data).trending ? 1 : 0) - (JSON.parse(a.data).trending ? 1 : 0) || a.checked_at - b.checked_at)
+    .filter(r => { const wait = r.verdict === 'BASICS' ? RECHECK.BASICS : RECHECK[r.verdict] || 0; return now - (r.checked_at || 0) >= (wait > RECHECK.WATCH && moving(r) ? RECHECK.WATCH : wait); })   // a sudden move is looked at now, not 20 minutes later
+    .sort((a, b) => moving(b) - moving(a) || (a.checked_at ? 1 : 0) - (b.checked_at ? 1 : 0) || (JSON.parse(b.data).trending ? 1 : 0) - (JSON.parse(a.data).trending ? 1 : 0) || a.checked_at - b.checked_at)
     .slice(0, PER_ROUND);
   if (!rows.length) { me.done('Nothing due; waiting for the Scanner'); return; }
   let buys = 0, n = 0;
@@ -414,7 +418,7 @@ async function cycle() {
     db.prepare('UPDATE candidates SET checked_at = ?, score = ?, verdict = ?, note = ? WHERE key = ?').run(Date.now(), out.score, tag, out.reason, r.key);
     if (out.basics) continue;   // not worth a decision record; the pool shows the reason
     // One record per coin per 15 minutes unless the verdict changed or it is a BUY.
-    const last = db.prepare('SELECT verdict, at, features FROM decisions WHERE chain = ? AND token = ? ORDER BY id DESC LIMIT 1').get(r.chain, r.token);
+    const last = db.prepare('SELECT verdict, at FROM decisions WHERE chain = ? AND token = ? ORDER BY id DESC LIMIT 1').get(r.chain, r.token);
     if (!isNew(last, out, now)) continue;
     const d = JSON.parse(r.data);
     const res = db.prepare(`INSERT INTO decisions (at, chain, token, pair, symbol, name, verdict, score, base_score, brain_adj, setup, price, mcap, liq, features, steps, version)

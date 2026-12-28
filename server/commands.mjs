@@ -10,7 +10,7 @@ import { asFile } from './pictures.mjs';
 import { drawn } from './drawing.mjs';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { db, kv, settings, laneStats, LANES, pairs, CHAINS, OLD_MAX_DAYS, etStamp, parse } from './desk.mjs';
+import { db, kv, settings, laneStats, LANES, pairs, CHAINS, wakingUp, etStamp, parse } from './desk.mjs';
 import { barOf, positionCard, coinLabel, sheet, colors as C, sinceText, signed, pct, short, money } from './cards.mjs';
 import { positionOut, DESK_BOTS } from './bridge.mjs';
 import { bot, cards } from './bots.mjs';
@@ -98,7 +98,7 @@ async function unseen(token) {
   if (!p) return say(title, lost);
   const days = p.pairCreatedAt ? (Date.now() - p.pairCreatedAt) / 864e5 : null, limit = s.maxAgeHours / 24, cap = p.marketCap || p.fdv, why = [];
   if (!s.chains.includes(p.chainId)) why.push(`the bot does not trade on ${CHAINS[p.chainId]?.label || p.chainId}`);
-  if (days > OLD_MAX_DAYS) why.push(`it is over ${OLD_MAX_DAYS} days old`); else if (days > limit) why.push(`it is past Main's ${+limit.toFixed(1)}-day limit, so only Revival can buy it, and only while it is waking up`);
+  if (days > limit && !wakingUp({ liq: p.liquidity?.usd, vol: p.volume, tx: p.txns, pc: p.priceChange })) why.push(`a coin over ${+limit.toFixed(1)} days old must be moving right now, and it is not`);
   if ((p.liquidity?.usd || 0) < s.minLiquidity) why.push('its liquidity is under your minimum');
   if (cap > s.maxMcap) why.push('its market cap is over your maximum'); else if (cap < s.minMcap) why.push('its market cap is under your minimum');
   const age = days == null ? 'unknown' : days < 1 ? Math.round(days * 24) + ' hours' : days.toFixed(1) + ' days', rule = why.length ? 'Under your rules: ' + why.join('; ') + '.' : 'It passes the size and age rules today.';

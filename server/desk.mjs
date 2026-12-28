@@ -42,7 +42,7 @@ const BOOLS = ['adaptiveSizing', 'requireChart', 'requireSafety', 'learning', 'b
 export const LANES = {
   main: { name: 'Main', does: 'Buys what the Analyst calls BUY: a setup, a clean safety check and a score over your minimum.' },
   runner: { name: 'Runner', does: 'Buys what Main buys but holds up to 30 days: sells a quarter at +100%, then trails 35% under the peak. Tests if holding longer pays.' },
-  revival: { name: 'Revival', does: 'Coins too old for Main, up to 60 days, that wake up again: volume at least 3 times normal, price up, buyers ahead. Same score and safety bar as Main, held like Runner.' },
+  revival: { name: 'Revival', does: 'Only older coins, any age, that suddenly move after a quiet time: volume at least 3 times normal, price up, buyers ahead. Same score and safety bar as Main, held like Runner.' },
   early: { name: 'Early', does: 'Gets in young: pools under 6 hours and under $300k market cap, no insiders, top 10 wallets under 30%, buyers ahead, not yet run far.' },
   momentum: { name: 'Momentum', does: 'Rides moves already happening: up 25%+ in an hour, trend up, volume speeding up, still under your chase limit.' },
   random: { name: 'Random', does: 'Control group. Each time Main buys, it buys a random coin that passed safety. If Main cannot beat this, the brain is not adding anything.' },
@@ -51,14 +51,14 @@ export const LANES = {
 //   trailFrom   once the peak is this far up, the stop follows the peak even before the first part-sale
 const RUNNER = { tp1Pct: 100, tp1SellPct: 25, trailPct: 35, trailFrom: 50, timeStopMin: 3 * 1440, maxHoldHours: 30 * 24, maxOpen: 20 };
 export const exitRules = (laneId, s) => laneId === 'runner' ? { ...s, ...RUNNER } : laneId === 'revival' ? { ...s, ...RUNNER, maxOpen: 10 } : s;
-// Old coins (past maxAgeHours) belong to Revival alone. Their decisions carry "old":true and are kept out of the
-// Random control and of what the Brain learns, so Main's results stay comparable.
-export const OLD_MAX_DAYS = 60;
-export const NOT_OLD = `COALESCE(features,'') NOT LIKE '%"old":true%'`, IS_OLD = `features LIKE '%"old":true%'`;
+// No coin is too old. Past maxAgeHours it must be waking up (wakingUp), and then every lane may buy it. Its decision carries "old":true.
 // d: the Scanner's snapshot of a coin. Quiet coins that suddenly trade again show it in the last hour.
 export function wakingUp(d) {
   const v = d.vol || {}, tx = (d.tx && d.tx.h1) || {}, trades = (tx.buys || 0) + (tx.sells || 0), pc = d.pc || {};
-  return (d.liq || 0) >= 25e3 && (v.h1 || 0) >= 5e3 && v.h24 > 0 && v.h1 / (v.h24 / 24) >= 3 && (+pc.h1 || 0) >= 8 && (+pc.m5 || 0) > -5 && trades >= 30 && tx.buys / trades >= 0.55;
+  // Sudden: this hour is 3 times the day's average. Building: the last 6 hours are 3 times the 18 before, and it is still going.
+  const sudden = v.h24 > 0 && v.h1 / (v.h24 / 24) >= 3 && (+pc.h1 || 0) >= 8;
+  const building = v.h6 > 0 && v.h24 > v.h6 && (v.h6 / 6) / ((v.h24 - v.h6) / 18) >= 3 && v.h1 >= v.h6 / 6 && (+pc.h6 || 0) >= 15 && (+pc.h1 || 0) >= 3;
+  return (d.liq || 0) >= 25e3 && (v.h1 || 0) >= 5e3 && (sudden || building) && (+pc.m5 || 0) > -5 && trades >= 30 && tx.buys / trades >= 0.55;
 }
 export const CHAINS = { solana: { gecko: 'solana', label: 'Solana' }, bsc: { gecko: 'bsc', label: 'BNB Chain', hp: 56 }, base: { gecko: 'base', label: 'Base', hp: 8453 }, robinhood: { gecko: 'robinhood', label: 'Robinhood Chain' }, ethereum: { gecko: 'eth', label: 'Ethereum', hp: 1 } };
 // The settings that change how it trades; a change gives a new strategy version so results stay comparable.
@@ -299,7 +299,7 @@ export function buckets(f) {
     chain: f.chain,
     liq: tier(f.liq, [25e3, 60e3, 150e3, 500e3], ['under $25k', '$25k–60k', '$60k–150k', '$150k–500k', 'over $500k']),
     mcap: tier(f.mcap, [100e3, 300e3, 1e6, 5e6], ['under $100k', '$100k–300k', '$300k–1M', '$1M–5M', 'over $5M']),
-    age: tier(f.ageMin, [60, 360, 1440, 4320], ['under 1 h', '1–6 h', '6–24 h', '1–3 days', 'over 3 days']),
+    age: tier(f.ageMin, [60, 360, 1440, 4320, 86400], ['under 1 h', '1–6 h', '6–24 h', '1–3 days', '3–60 days', 'over 60 days']),
     run: tier(f.run, [20, 50, 100, 200], ['under 20%', '20–50%', '50–100%', '100–200%', 'over 200%']),
     h1: tier(f.h1, [-10, 5, 25, 60], ['down over 10%', 'flat', 'up 5–25%', 'up 25–60%', 'up over 60%']),
     buys: tier(f.buyShare, [0.45, 0.55, 0.65], ['more sellers', 'even', 'more buyers', 'mostly buyers']),

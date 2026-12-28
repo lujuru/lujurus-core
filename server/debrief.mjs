@@ -49,8 +49,8 @@ export function learnStops(now = Date.now()) {
   }
   return out.sort((a, b) => a.net - b.net).slice(0, MOST);
 }
-// The rule that forbids this coin, or null.
-export function stopped(f) { const on = kv.get('diary-stops', []); return on.length ? on.find(x => SIGNS.find(s => s[0] === x.id)?.[2](f || {})) || null : null; }
+// The rule that forbids this coin, or null. A young coin with nearly every sign of life (life.mjs) is not what the under-an-hour rule is about.
+export function stopped(f) { const on = kv.get('diary-stops', []); return on.length ? on.find(x => !(x.id === 'new' && f?.early) && SIGNS.find(s => s[0] === x.id)?.[2](f || {})) || null : null; }
 function stopsCard(old, on) {
   const added = on.filter(x => !old.some(y => y.id === x.id)), gone = old.filter(x => !on.some(y => y.id === x.id)); if (!added.length && !gone.length) return null;
   const lines = [...added.map(x => ['I stop buying these', `Coins where ${x.text}. ${x.lost} of ${x.n} lost money, ${pct(x.net * 100, 0)} on average. Coins without that: ${pct(x.rest * 100, 0)}.`]), ...gone.map(x => ['Allowed again', `Coins where ${x.text}. The newer trades no longer show it is a problem.`])];
@@ -61,7 +61,7 @@ const cap = s => s[0].toUpperCase() + s.slice(1), list = a => a.length < 2 ? a.j
 /* ---------- when it buys ---------- */
 export function buyEntry(rows) {
   const p = rows[0], d = p.decision_id ? db.prepare('SELECT * FROM decisions WHERE id = ?').get(p.decision_id) : null, f = parse(d?.features, {}), bad = signs(f);
-  const why = [d?.setup && d.setup !== 'none' && `a ${d.setup} on the chart`, f.buyShare >= 0.55 && `${Math.round(f.buyShare * 100)}% of trades were buys`, f.volPace >= 1.3 && 'volume was speeding up', f.news >= 1 && 'it was in the news', f.trending && 'it was trending', f.socials >= 2 && 'it has socials and a website', f.safety === 'clean' && 'the safety check was clean'].filter(Boolean);
+  const why = [f.old && `a ${Math.round(f.ageMin / 1440)}-day-old coin suddenly moved`, d?.setup && d.setup !== 'none' && `a ${d.setup} on the chart`, f.buyShare >= 0.55 && `${Math.round(f.buyShare * 100)}% of trades were buys`, f.volPace >= 1.3 && 'volume was speeding up', f.news >= 1 && 'it was in the news', f.trending && 'it was trending', f.socials >= 2 && 'it has socials and a website', f.safety === 'clean' && 'the safety check was clean'].filter(Boolean);
   const only = rows.every(x => x.lane === 'random');
   return { kind: 'buy', title: `Bought ${coinLabel(p)}`, lines: [
     ['Why', only ? 'Picked at random, to compare the bot with luck.' : why.length ? cap(list(why.slice(0, 4))) + `. Score ${Math.round(d?.score ?? p.score ?? 0)} of 100.` : `Score ${Math.round(d?.score ?? p.score ?? 0)} of 100.`],

@@ -10,7 +10,7 @@
 //   Reviews   which rejections saved money, which ones missed winners, and lessons written in plain words.
 import { bot, post } from './bots.mjs';
 import { tradeLessons } from './hold.mjs';
-import { db, kv, settings, running, log, pairs, matchesPool, REVIEWABLE, buckets, BUCKET_LABEL, NOT_OLD } from './desk.mjs';
+import { db, kv, settings, running, log, pairs, matchesPool, REVIEWABLE, buckets, BUCKET_LABEL } from './desk.mjs';
 
 const ROUND = 60e3, LEARN_EVERY = 10 * 60e3, NEED = 40, K = 25, MIN_N = 8;
 let me = null, busy = false, lastLearn = 0;
@@ -65,7 +65,7 @@ export async function track() {
 const logit = p => Math.log(Math.max(1e-4, p) / Math.max(1e-4, 1 - p));
 function learn(quiet) {
   const s = settings();
-  const rows = db.prepare(`SELECT * FROM decisions WHERE done = 1 AND label IS NOT NULL AND ${REVIEWABLE} AND ${NOT_OLD} AND at > ?`).all(Date.now() - 30 * 864e5);
+  const rows = db.prepare(`SELECT * FROM decisions WHERE done = 1 AND label IS NOT NULL AND ${REVIEWABLE} AND at > ?`).all(Date.now() - 30 * 864e5);
   const n = rows.length, wins = rows.filter(r => r.label === 1).length;
   const p = n ? wins / n : 0;
   const stats = {};   // key -> value -> { n, w, ret }

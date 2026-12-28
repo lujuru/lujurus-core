@@ -6,7 +6,7 @@
 import { sizeFor } from './sizing.mjs';
 import { conviction, MOST } from './conviction.mjs';
 import { bot, post } from './bots.mjs';
-import { db, kv, settings, running, log, lane, LANES, etDayStart, exitRules, NOT_OLD } from './desk.mjs';
+import { db, kv, settings, running, log, lane, LANES, etDayStart, exitRules } from './desk.mjs';
 
 const ROUND = 10e3, FRESH = 3 * 60e3;
 let me = null;
@@ -21,8 +21,7 @@ export function wants(laneId, d, f, s) {
   if (f.blocked) return [false, f.blocked];   // no lane buys past a missing safety fact or a rule from its own trades
   const safeOk = f.safety === 'clean' || f.safety === 'warnings' || (f.safety === 'unknown' && !s.requireSafety);
   if (laneId === 'main' || laneId === 'runner') return d.verdict === 'BUY' ? [true, 'Analyst said BUY'] : [false, 'not a BUY'];
-  if (laneId === 'revival') return f.old && f.revive && safeOk ? [true, 'an older coin waking up, with a score and setup Main would buy'] : [false, 'not an older coin waking up'];
-  if (f.old) return [false, 'too old for this lane'];
+  if (laneId === 'revival') return f.old && d.verdict === 'BUY' && safeOk ? [true, 'an older coin that suddenly moves, with a score and setup Main would buy'] : [false, 'not an older coin waking up'];
   if (laneId === 'early') {
     const ok = f.ageMin != null && f.ageMin < 360 && (f.mcap || 0) < 300e3 && f.safety === 'clean' && (f.chain !== 'solana' || (f.insiders === 0 && f.top10 != null && f.top10 < 30)) && (f.buyShare || 0) >= 0.55 && (f.run ?? 0) <= 80 && d.score >= s.minScore - 10;
     return ok ? [true, 'young, clean holders, no insiders, buyers ahead, early in its move'] : [false, 'not early enough or not clean'];
@@ -97,7 +96,7 @@ export async function round() {
           else { out[id] = 'refused: ' + no; refused++; if (id === 'main') log('risk', 'refused', `${d.symbol}: Main lane wanted it but ${no}.`, d.id); }
           // Control group: every Main buy is matched by a random coin that passed safety in the last 30 minutes.
           if (id === 'main' && ok && s.lanes.random) {
-            const pool = db.prepare(`SELECT * FROM decisions WHERE at > ? AND verdict != 'BUY' AND token != ? AND features LIKE '%"safety":"clean"%' AND ${NOT_OLD} ORDER BY RANDOM() LIMIT 5`).all(Date.now() - 30 * 60e3, d.token);
+            const pool = db.prepare(`SELECT * FROM decisions WHERE at > ? AND verdict != 'BUY' AND token != ? AND features LIKE '%"safety":"clean"%' AND features NOT LIKE '%"lifeless":true%' ORDER BY RANDOM() LIMIT 5`).all(Date.now() - 30 * 60e3, d.token);
             for (const r of pool) { const [ok2, , size2] = check('random', r, s); if (ok2) { order('random', r, size2, `random match for Main's ${d.symbol}`); out.random = `matched with ${r.symbol}`; break; } }
           }
         }

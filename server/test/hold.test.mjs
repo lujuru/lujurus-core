@@ -54,13 +54,21 @@ test('a part-sale that is still waiting never holds up a full exit', async () =>
   closeByYou(id); closeByYou(id);
   assert.deepEqual(db.prepare('SELECT fraction, reason FROM orders WHERE position_id = ?').all(id).map(o => ({ ...o })), [{ fraction: 1, reason: 'CLOSED_BY_YOU' }], 'one order, now for everything');
 });
-test('a coin that wakes up for Revival is acted on at once; the same news twice is not', async () => {
-  const { isNew } = await import('../analyst.mjs'), now = Date.now(), last = { verdict: 'WATCH', at: now - 60e3, features: '{}' }, out = (verdict, revive) => ({ verdict, features: { revive } });
-  assert.ok(isNew(last, out('WATCH', true), now)); assert.ok(!isNew(last, out('WATCH', false), now)); assert.ok(!isNew({ ...last, features: '{"revive":true}' }, out('WATCH', true), now));
-  assert.ok(isNew(last, out('BUY'), now)); assert.ok(isNew(undefined, out('WATCH'), now)); assert.ok(isNew({ ...last, at: now - 16 * 60e3 }, out('WATCH'), now));
-});
 test('one reader for every news feed', async () => {
   const { newsItems } = await import('../feeds.mjs');
   assert.deepEqual(newsItems('<rss><item><title><![CDATA[Cat &amp; Dog]]></title><link>https://a.b/?x=1&amp;y=2</link><pubDate>Mon, 28 Dec 2026 10:00:00 GMT</pubDate></item><item><title>No date</title></item></rss>'),
     [{ title: 'Cat & Dog', url: 'https://a.b/?x=1&y=2', at: Date.parse('2026-12-28T10:00:00Z') }, { title: 'No date', url: '', at: null }]); assert.deepEqual(newsItems(null), []);
+});
+test('signs of life tell an early coin from filler, at any age', async () => {
+  const { signsOfLife } = await import('../life.mjs'), { stopped } = await import('../debrief.mjs');
+  const d = { image: 'x', socials: 2, liq: 50e3, vol: { h1: 20e3 }, tx: { h1: { buys: 120, sells: 70 } } }, f = { ageMin: 40, holders: 800, lpLocked: 100, devPct: 1, insiders: 0, networkWallets: 0, top10: 18 };
+  assert.ok(signsOfLife(d, f).ok, 'a strong coin under an hour old');
+  for (const x of [{ holders: 60 }, { lpLocked: null }, { devPct: 9 }, { networkWallets: 20 }]) assert.ok(!signsOfLife(d, { ...f, ...x }).ok, JSON.stringify(x));
+  const blank = { ...d, image: null, socials: 0 }; assert.ok(!signsOfLife(blank, f).ok); assert.ok(signsOfLife(blank, { ...f, ageMin: 9e4 }).ok, 'no picture alone does not rule a coin out');
+  assert.ok(!signsOfLife(blank, { ...f, ageMin: 9e4, holders: 100 }).ok, 'blank and few holders is filler'); assert.ok(!signsOfLife({}, {}).ok);
+  kv.set('diary-stops', [{ id: 'new', text: 'x', n: 48, lost: 43 }]); assert.ok(stopped({ ageMin: 40 })); assert.equal(stopped({ ageMin: 40, early: true }), null); kv.set('diary-stops', []);
+});
+test('an old coin is noticed when it jumps, and when it builds for hours', () => {
+  const w = (h1, h6, h24, p1, p6) => desk.wakingUp({ liq: 60e3, vol: { h1, h6, h24 }, tx: { h1: { buys: 90, sells: 50 } }, pc: { h1: p1, h6: p6, m5: 1 } });
+  assert.ok(w(20e3, 24e3, 60e3, 15, 16)); assert.ok(w(12e3, 60e3, 90e3, 4, 40), 'building'); assert.ok(!w(5e3, 30e3, 120e3, 4, 5), 'an ordinary day'); assert.ok(!w(20e3, 24e3, 60e3, -10, -12), 'falling');
 });
