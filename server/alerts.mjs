@@ -12,7 +12,7 @@ import { asFile } from './pictures.mjs';
 import { drawn } from './drawing.mjs';
 import { reasonText } from './executor.mjs';
 import { coinLogo } from './lookup.mjs';
-import { quietCard } from './buying.mjs';
+import { updateCard } from './buying.mjs';
 import { setUpChannels, channelId, ownerId } from './channels.mjs';
 
 const API = 'https://discord.com/api/v10';
@@ -271,7 +271,7 @@ export function startAlerts() {
     // Daily card once a day at the chosen Eastern-time hour.
     const dayKey = etDay();
     if (a.daily && etParts().h === a.dailyHour && kv.get('alert-daily', '') !== dayKey) { if (enqueue(asLog(dailyJob()))) kv.set('alert-daily', dayKey); }
-    if (tick % 300 === 0) { const c = quietCard(); if (c && enqueue(asLog(async () => ({ png: c.files, filename: 'still-running.png', msg: { alt: c.alt } })))) kv.set('quiet-sent', Date.now()); }
+    if (tick % 60 === 0 && tick >= 180) { const c = updateCard(); if (c && enqueue(asLog(async () => ({ png: c.files, filename: 'update.png', msg: { alt: c.alt } })))) kv.set('quiet-sent', Date.now()); }
     const err = kv.get('alert-error', null);
     if (!err && report) me.beat(`Watching for trades · channel …${a.channelId.slice(-4)}`);
   }, 1e3).unref();   // a fill reaches Discord within a second or two

@@ -91,7 +91,15 @@ test('the buying report counts each coin once, at the check where it got furthes
   const b = buying(now); assert.equal(b.checked, 4); assert.equal(Math.round(b.usualChecked), 10);
   assert.deepEqual(Object.fromEntries(b.reasons), { 'Score too low': 1, 'Score lowered by the Brain': 1, 'Wanted, but a limit said no': 1 }); assert.deepEqual(b.lost, [['full (max 5)', 1]]);
   assert.match(buyingText(b), /4 coins checked/);
-  const { quietCard } = await import('../buying.mjs'), { kv } = await import('../desk.mjs'); db.exec('DELETE FROM events'); assert.equal(quietCard(now), null, 'no trade yet');
-  db.prepare("INSERT INTO events (at, bot, kind, text) VALUES (?, 'executor', 'sell', 'x')").run(now - 3 * H); const q = quietCard(now); assert.ok([q.files].flat()[0].length > 5000); assert.match(q.alt, /3h.* since the last trade\. 4 coins judged/);
-  kv.set('quiet-sent', now); assert.equal(quietCard(now), null); assert.equal(quietCard(now - 1.5 * H), null);
+});
+test('without trades it posts an update every 30 minutes, and says when it is switched off', async () => {
+  const { updateCard } = await import('../buying.mjs'), { kv } = await import('../desk.mjs'); db.exec('DELETE FROM events; DELETE FROM decisions; DELETE FROM candidates'); kv.set('quiet-sent', 0); kv.set('running', true);
+  const trade = at => db.prepare("INSERT INTO events (at, bot, kind, text) VALUES (?, 'executor', 'sell', 'x')").run(at), M = 60e3;
+  trade(now - 10 * M); assert.equal(updateCard(now), null, 'a trade card was just posted');
+  assert.match(updateCard(now + 25 * M).alt, /no coin was checked/);
+  db.prepare("INSERT INTO candidates (key, chain, token, symbol, first_seen, last_seen, checked_at) VALUES ('solana:A','solana','A','A',?,?,?)").run(now, now, now);
+  db.prepare("INSERT INTO decisions (at, chain, token, symbol, verdict, score, base_score, steps, features) VALUES (?,'solana','A','A','WATCH',55,55,?,'{\"old\":true}')").run(now, JSON.stringify([{ name: 'Decision', state: 'wait', text: 'WATCH' }]));
+  const q = updateCard(now + 25 * M); assert.ok([q.files].flat()[0].length > 5000); assert.match(q.alt, /Looked at 1 coin, bought none.*1 older coin started moving.*A 55 of 100 \(score too low\)/);
+  kv.set('quiet-sent', now + 25 * M); assert.equal(updateCard(now + 50 * M), null); assert.ok(updateCard(now + 56 * M));
+  kv.set('running', false); assert.equal(updateCard(now + 56 * M), null); assert.match(updateCard(now + 7 * H).alt, /switched off/); kv.set('running', true);
 });
