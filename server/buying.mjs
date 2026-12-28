@@ -1,6 +1,8 @@
 // Why the desk is or is not buying: the last 24 hours, against the week before. Shown under /bots.
 // Every coin counts once, at the check where it got furthest. It only reads.
-import { db, kv, settings, running, LANES, etDayStart, exitRules, NOT_OLD, parse } from './desk.mjs';
+import { db, kv, settings, running, LANES, etDayStart, exitRules, health, NOT_OLD, parse } from './desk.mjs';
+import { sheet, sinceText } from './cards.mjs';
+import { selling, untried } from './study.mjs';
 
 const DAY = 864e5;
 const REASONS = { chart: 'No chart yet', spike: 'Spiking, or already ran too far', safety: 'Failed the safety check', wait: 'Safety check did not load', setup: 'Good score, no clean entry', bench: 'Setup benched by the Brain', brain: 'Score lowered by the Brain', score: 'Score too low', limit: 'Wanted, but a limit said no', basics: 'Too small, thin or old', bought: 'Bought' };
@@ -42,3 +44,13 @@ export function buyingBlocks(b = buying()) {
     b.lost.length && { head: 'Limits that said no' }, b.lost.length && { rows: b.lost.map(([k, n]) => [k[0].toUpperCase() + k.slice(1), String(n)]) }];
 }
 export const buyingText = b => `Last 24 hours: ${b.checked} coins checked (usual ${b.usualChecked == null ? 'unknown' : Math.round(b.usualChecked)}), ${b.bought} bought (usual ${b.usualBought == null ? 'unknown' : b.usualBought.toFixed(1)}), ${b.random} by Random. Desk ${b.on ? 'on' : 'off'}. ${b.stopped.length ? 'Loss limit: ' + b.stopped.join(', ') + '. ' : ''}${b.benched.length ? 'Benched: ' + b.benched.join(', ') + '. ' : ''}${b.reasons.map(([k, n]) => `${k} ${n}`).join('; ')}. ${b.lost.map(([k, n]) => `${k} ${n}`).join('; ')}`;
+// After 2 hours without a trade, at most every 6 hours: a card that says whether it is still working and why it did not buy.
+const QUIET = 2 * 3600e3, AGAIN = 6 * 3600e3;
+export function quietCard(now = Date.now()) {
+  const last = db.prepare("SELECT MAX(at) t FROM events WHERE kind IN ('buy','add','sell','partial')").get().t;
+  if (!running() || !last || now - last < QUIET || now - kv.get('quiet-sent', 0) < AGAIN) return null;
+  const b = buying(now), test = { done: selling().n, left: untried(now) }, n = db.prepare('SELECT COUNT(DISTINCT chain || token) n FROM decisions WHERE at > ?').get(last).n, open = b.lanes.reduce((a, x) => a + x[1], 0);
+  const ill = Object.entries(health).filter(([, h]) => h.err > h.ok).map(([k]) => k), used = Object.entries(health).map(([k, h]) => `${k} ${h.ok}/${h.err}`).join(', ');
+  const title = n ? 'Still looking, nothing good enough' : 'No coin was judged lately', says = `${sinceText(now - last)} since the last trade. ${n} coins judged since then, ${open} positions open.`, study = `Test of selling rules: ${test.done} coins done, ${test.left} to go.`;
+  return { files: sheet({ kicker: 'Paper desk', title, sub: says, at: now, foot: `A buy needs a score of ${b.minScore}`, blocks: [...buyingBlocks(b), { text: study, font: 'sans16' }, ill.length && { text: `Sources that mostly failed today: ${ill.join(', ')}.`, font: 'sans16' }] }), alt: `${title}. ${says} ${study} ${buyingText(b)} Sources, answers/errors since the restart: ${used}.` };
+}

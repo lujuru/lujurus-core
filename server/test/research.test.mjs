@@ -91,4 +91,7 @@ test('the buying report counts each coin once, at the check where it got furthes
   const b = buying(now); assert.equal(b.checked, 4); assert.equal(Math.round(b.usualChecked), 10);
   assert.deepEqual(Object.fromEntries(b.reasons), { 'Score too low': 1, 'Score lowered by the Brain': 1, 'Wanted, but a limit said no': 1 }); assert.deepEqual(b.lost, [['full (max 5)', 1]]);
   assert.match(buyingText(b), /4 coins checked/);
+  const { quietCard } = await import('../buying.mjs'), { kv } = await import('../desk.mjs'); db.exec('DELETE FROM events'); assert.equal(quietCard(now), null, 'no trade yet');
+  db.prepare("INSERT INTO events (at, bot, kind, text) VALUES (?, 'executor', 'sell', 'x')").run(now - 3 * H); const q = quietCard(now); assert.ok([q.files].flat()[0].length > 5000); assert.match(q.alt, /3h.* since the last trade\. 4 coins judged/);
+  kv.set('quiet-sent', now); assert.equal(quietCard(now), null); assert.equal(quietCard(now - 1.5 * H), null);
 });
