@@ -149,13 +149,13 @@ export function sellingReport(x = selling()) {
 }
 
 export function startStudy({ post = null } = {}) {
-  let busy = false, learned = 0, first = 0;
+  let busy = false, learned = 0, first = 0, told = false, toldSelling = false;   // told: a report waiting in the queue must not be queued again
   setInterval(async () => {
     if (busy) return; busy = true;
     try {
       if (!first) { first = Date.now(); enlist(); }
       const more = await step();
-      if (!more || Date.now() - learned > 3600e3) { if (!more) enlist(); if (Date.now() - learned > 1800e3 || (!more && !kv.get('study-sent', false))) { learned = Date.now(); const v = learn(); if (!more && post && !kv.get('study-sent', false) && Object.keys(v.chains).length) post(report(v), () => kv.set('study-sent', true)); } }
+      if (!more || Date.now() - learned > 3600e3) { if (!more) enlist(); if (Date.now() - learned > 1800e3 || (!more && !kv.get('study-sent', false))) { learned = Date.now(); const v = learn(); if (!more && post && !told && !kv.get('study-sent', false) && Object.keys(v.chains).length) told = post(report(v), () => kv.set('study-sent', true)) !== false; } }
     } catch (e) { console.error('long look', e.message); }
     finally { busy = false; }
   }, 2500).unref();
@@ -163,7 +163,7 @@ export function startStudy({ post = null } = {}) {
   let trying = false;
   setInterval(async () => {
     if (trying) return; trying = true;
-    try { table(); await trySelling(); if (post && !kv.get('selling-sent', false)) { const x = selling(); if (x.n >= REPORT_AT) post(sellingReport(x), () => kv.set('selling-sent', true)); } }
+    try { table(); await trySelling(); if (post && !toldSelling && !kv.get('selling-sent', false)) { const x = selling(); if (x.n >= REPORT_AT) toldSelling = post(sellingReport(x), () => kv.set('selling-sent', true)) !== false; } }
     catch (e) { console.error('selling study', e.message); }
     finally { trying = false; }
   }, 40e3).unref();
