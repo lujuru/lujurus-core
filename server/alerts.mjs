@@ -7,6 +7,7 @@ import { tradeCard, dailyCard, signalCard, sheet, money, signed } from './cards.
 import { startAftermath } from './aftermath.mjs';
 import { buyingMessage } from './buying.mjs';
 import { reasonText } from './executor.mjs';
+import { coinLogo } from './lookup.mjs';
 import { setUpChannels, channelId, ownerId } from './channels.mjs';
 
 const API = 'https://discord.com/api/v10';
@@ -104,7 +105,7 @@ export function tradeJob(kind, posId, at = Date.now()) {
     const f = eventFill(fills, side, at);
     const d = p.decision_id ? db.prepare('SELECT setup, score FROM decisions WHERE id = ?').get(p.decision_id) : null;
     const pnl = side === 'sell' ? p.pnl_usd : null;
-    const png = tradeCard(side, p, { at, usd: f.usd || p.cost_usd, pnl, fill: f.fill_price, quote: f.quote_price, qty: f.qty, fraction: p.qty ? f.qty / p.qty : 0.5,
+    const st = laneStats(p.lane), png = tradeCard(side, p, { at, logo: await coinLogo(p.chain, p.token), record: { wins: st.wins, trades: st.trades }, usd: f.usd || p.cost_usd, pnl, fill: f.fill_price, quote: f.quote_price, qty: f.qty, fraction: p.qty ? f.qty / p.qty : 0.5,
       reasonText: reasonText(f.reason || p.exit_reason || ''), setup: p.setup || d?.setup, score: p.score ?? d?.score, s: exitRules(p.lane, settings()) });
     const col = side === 'buy' ? 0x075abe : side === 'partial' || pnl >= 0 ? 0x027756 : 0xbd3549;
     const alt = `Paper trade, ${p.lane} lane. ${side === 'buy' ? 'Bought' : side === 'partial' ? 'Took profit on part of' : 'Sold'} ${coinName(p)}. Invested ${money(p.cost_usd)}.${side === 'sell' ? ` Result ${signed(pnl)}, ${reasonText(f.reason || p.exit_reason || '')}.` : ''}`;

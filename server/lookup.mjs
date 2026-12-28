@@ -2,6 +2,7 @@
 // Public market data only. It has nothing to do with the trade bot, John's wallets or his positions.
 import { inspect } from './token-check.mjs';
 import { sheet, colors as C, money, pct } from './cards.mjs';
+import { pairs } from './desk.mjs';
 import { readPicture } from './pictures.mjs';
 import { story } from './story.mjs';
 
@@ -19,6 +20,15 @@ async function logo(url) {
     if (!r.ok || +r.headers.get('content-length') > 3e6) return null;
     const b = Buffer.from(await r.arrayBuffer()); return b.length < 3e6 ? readPicture(b) : null;
   } catch { return null; }
+}
+// The coin's own picture for a trade card. A card never waits more than 6 seconds for it; without one it shows the first letter.
+const logos = new Map();
+export async function coinLogo(chain, token) {
+  const key = chain + ':' + token; if (logos.has(key)) return logos.get(key);
+  const find = (async () => { const u = (await pairs(chain, [token], null)).get(token)?.info?.imageUrl; return u ? logo(u) : null; })().catch(() => null);
+  const img = await Promise.race([find, new Promise(f => setTimeout(f, 6e3, null).unref())]);
+  if (img) { logos.set(key, img); if (logos.size > 60) logos.delete(logos.keys().next().value); }
+  return img;
 }
 // One look per coin every 5 minutes, so switching pages is instant.
 // HQ's Token research page asks here too (GET /api/inspect), so both always show the same score.

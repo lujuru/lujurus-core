@@ -8,13 +8,13 @@
 // Commands only read: nothing here can buy, sell or change a setting.
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { db, kv, settings, LANES, pairs, CHAINS, OLD_MAX_DAYS, etStamp } from './desk.mjs';
+import { db, kv, settings, laneStats, LANES, pairs, CHAINS, OLD_MAX_DAYS, etStamp } from './desk.mjs';
 import { positionCard, coinLabel, sheet, colors as C, sinceText, signed, pct, short, money } from './cards.mjs';
 import { positionOut, DESK_BOTS } from './bridge.mjs';
 import { bot, cards } from './bots.mjs';
 import { buying, buyingBlocks, buyingText } from './buying.mjs';
 import { alertSettings, notify, copyButton } from './alerts.mjs';
-import { look, researchCards, researchLinks, netName, NETWORKS, PAGES } from './lookup.mjs';
+import { look, coinLogo, researchCards, researchLinks, netName, NETWORKS, PAGES } from './lookup.mjs';
 import { normalize } from './token-check.mjs';
 import { findings, soldCards } from './aftermath.mjs';
 import { caller } from './channels.mjs';
@@ -49,7 +49,12 @@ const tone = n => n > 0 ? C.up : n < 0 ? C.down : C.ink2;
 const say = (title, text, color = RED, extra = {}) => ({ files: sheet({ kicker: 'Paper desk', title, blocks: [text && { text }], ...extra }), alt: `${title}. ${text || ''}`, color, components: [] });
 const MENU = 25;   // Discord's limit for one menu
 
-export function positionsMessage(id = null) {
+// The same card with the coin's picture on it.
+export async function positionsReply(id = null) {
+  const p = db.prepare(id == null ? "SELECT chain, token FROM positions WHERE status = 'open' ORDER BY opened_at DESC" : 'SELECT chain, token FROM positions WHERE id = ?').get(...(id == null ? [] : [id]));
+  return positionsMessage(id, p ? await coinLogo(p.chain, p.token) : null);
+}
+export function positionsMessage(id = null, logo = null) {
   const open = db.prepare("SELECT * FROM positions WHERE status = 'open' ORDER BY opened_at DESC").all().map(positionOut);
   let p = id == null ? open[0] : open.find(x => x.id === id);
   if (!p && id != null) { const r = db.prepare('SELECT * FROM positions WHERE id = ?').get(id); if (r) p = positionOut(r); }
@@ -59,7 +64,7 @@ export function positionsMessage(id = null) {
   rows.push(row(...(p.decision_id ? [button('Why it bought', 'why:' + p.id, 1)] : []), copyButton(p.token), button('Refresh', 'pos:' + p.id), dex(p)));
   const all = open.length > 1 ? sheet({ kicker: 'Paper desk', title: `${open.length} open positions`, side: signed(open.reduce((n, x) => n + x.pnl, 0)), sideColor: tone(open.reduce((n, x) => n + x.pnl, 0)), foot: 'Simulated paper trades', blocks: [
     { rows: list.map(x => [`${coinLabel(x)} · ${laneName(x.lane)}`, profit(x), tone(x.pnl)]) }, open.length > list.length && { text: `and ${open.length - list.length} more in the menu${open.length > MENU ? ' and on the site' : ''}`, font: 'sans16' }] }) : [];
-  return { files: [positionCard(p), ...all], color: p.pnl >= 0 ? GREEN : RED, alt: `${p.symbol}, ${laneName(p.lane)} lane: ${profit(p)}. ${open.length} open.`, components: rows };
+  return { files: [positionCard(p, { logo, record: laneStats(p.lane) }), ...all], color: p.pnl >= 0 ? GREEN : RED, alt: `${p.symbol}, ${laneName(p.lane)} lane: ${profit(p)}. ${open.length} open.`, components: rows };
 }
 
 export function whyMessage(posId) {
@@ -178,13 +183,13 @@ export function answer(i, owner = kv.get('ping-user', null)) {
   if (!owner) return no('The bot is still starting. Try again in a minute.');
   if (user !== owner) return no('Only the owner of this server can use this.');
   if (i.type === 2) {
-    const make = { positions: () => positionsMessage(), bots: () => botsMessage(), coin: () => coinMessage(opt('address')), sold: soldMessage }[i.data?.name];
+    const make = { positions: () => positionsReply(), bots: () => botsMessage(), coin: () => coinMessage(opt('address')), sold: soldMessage }[i.data?.name];
     if (make) return post(make);
   }
   if (i.type === 3) {
     const id = rest[0], pick = i.data.values?.[0];
-    if (what === 'pos-pick') return change(() => positionsMessage(+pick));
-    if (what === 'pos') return change(() => positionsMessage(+id));
+    if (what === 'pos-pick') return change(() => positionsReply(+pick));
+    if (what === 'pos') return change(() => positionsReply(+id));
     if (what === 'bot-pick') return change(() => botsMessage(pick));
     if (what === 'bot') return change(() => botsMessage(id));
     if (what === 'sold') return change(soldMessage);
