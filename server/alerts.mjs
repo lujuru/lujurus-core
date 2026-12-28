@@ -6,6 +6,7 @@ import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDay
 import { tradeCard, dailyCard, signalCard, sheet, money, signed } from './cards.mjs';
 import { startAftermath } from './aftermath.mjs';
 import { startStudy } from './study.mjs';
+import { startDebriefs } from './debrief.mjs';
 import { buyingMessage } from './buying.mjs';
 import { reasonText } from './executor.mjs';
 import { coinLogo } from './lookup.mjs';
@@ -230,6 +231,7 @@ export function startAlerts() {
   }
   // John asked on Dec 28 why it buys less. One report, sent once; /bots shows the same any time.
   if (token && !kv.get('buying-sent', false)) setTimeout(() => enqueue(asLog(Object.assign(async () => { const m = buyingMessage(); return { png: m.files, filename: 'buying.png', msg: { alt: m.alt, embed: { color: 0x075abe } } }; }, { sent: () => kv.set('buying-sent', true) }))), 60e3).unref();
+  startDebriefs({ post: c => token && enqueue(asLog(async () => ({ png: c.files, filename: 'diary.png', msg: { alt: c.alt, ...(c.token ? coinBits(c.chain, c.token, c.color) : { embed: { color: c.color } }) } }))) });
   startStudy({ post: token ? (r, sent) => enqueue(asLog(Object.assign(async () => ({ png: r.files, filename: 'long-look.png', msg: { alts: r.alts, embed: { color: 0x075abe } } }), { sent }))) : null });
   if (token) startAftermath({ post: (cards, sent) => enqueue(asLog(Object.assign(async () => ({ png: cards(), filename: 'after-the-sale.png', msg: { embed: { color: 0x075abe } } }), { sent }))) });
   // Start from now: never flood the channel with old trades.

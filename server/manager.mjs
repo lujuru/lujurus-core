@@ -50,7 +50,7 @@ export function decide(p, price, liq, r, now, paused = false) {
 // Looks at what is behind the coin and remembers the verdict with the position.
 export function judge(p, d, now = Date.now()) {
   let f = {}; try { f = JSON.parse((p.decision_id && db.prepare('SELECT features FROM decisions WHERE id = ?').get(p.decision_id)?.features) || '{}'); } catch { /* unknown */ }
-  const held = holdPoints(f, p.name, p.symbol), h = health(d, p, f, Math.max(-1.5, Math.min(1.5, fromTrades(f, kv.get('trade-lessons', null)) / 8 + held / 10)));
+  const held = holdPoints(f, p.name, p.symbol), h = health(d, p, f, Math.max(-1.5, Math.min(1.5, fromTrades(f, kv.get('trade-lessons', null), p.name, p.symbol) / 8 + held / 10)));
   if (!h) return;
   p.health = smooth(p.health, h.points); p.mood = mood(p.health, p.mood); if (p.mood === 'strong' && held < STRONG.points) p.mood = 'normal'; p.health_at = now;
   p.health_why = (p.mood === 'weak' ? h.bad : p.mood === 'strong' ? h.good : [...h.bad.slice(0, 2), ...h.good.slice(0, 1)]).slice(0, 3).join(', ');

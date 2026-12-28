@@ -166,6 +166,15 @@ function goplusReport(chain, token) {
     return goplusVerdict(Object.values(j.result || {})[0]);
   });
 }
+// What must be known before buying, on top of the safety report. Returns null when it is fine.
+export function unproven(chain, name, f, liq) {
+  if (/tokeni[sz]ed stock|\b(plc|inc|corp)\b.*\(|\(coinbase\)|xstock/i.test(name || '')) return { fail: true, text: 'the name copies a company stock, which is either a fake or not a coin that runs' };
+  if (chain === 'solana') return null;   // RugCheck always reports holders and the lock, and an unlocked pool already fails there
+  if (!(f.holders > 0)) return { text: 'no data yet on who holds it, so it is not bought' };
+  if (f.lpLocked >= 50) return null;
+  const ok = f.ageMin >= 1440 && f.holders >= 300 && liq >= 50e3;
+  return ok ? null : { text: `the liquidity is ${f.lpLocked == null ? 'not proven to be' : 'not'} locked, so it must first be a day old with 300 holders and $50k in the pool` };
+}
 // GoPlus's facts turned into the same limits the Solana check uses.
 export function goplusVerdict(v) {
   const source = 'GoPlus', on = k => String(v[k]) === '1';
@@ -309,6 +318,10 @@ async function think(row, s, brain) {
   f.safety = safe.state; f.top10 = safe.top10 ?? null; f.insiders = safe.insiders ?? null; f.holders = safe.holders ?? null; f.devPct = safe.devPct ?? null; f.lpLocked = safe.lpLocked ?? null; f.networkWallets = safe.networkWallets ?? null; f.chainVerified = !!safe.chainVerified;
   if (safe.state === 'danger') { step('Safety', 'fail', `${safe.source}: ${safe.detail}.`); return done('REJECT', score, 'failed safety: ' + safe.detail); }
   if (safe.state === 'unknown' && s.requireSafety) { step('Safety', 'wait', `${safe.detail}. Your settings need a safety check before buying.`); return done('WATCH', score, 'waiting for a safety check'); }
+  // Dec 28: ULc, a 30-minute-old fake stock on BNB, was bought because GoPlus had no holder or lock data and nothing looked wrong.
+  // It was drained in 3 minutes. Missing facts are not good news.
+  const gap = unproven(row.chain, row.name, f, d.liq);
+  if (gap) { const no = gap.fail; step('Safety', no ? 'fail' : 'wait', `${gap.text}.`); f.safety = no ? 'danger' : 'unknown'; return done(no ? 'REJECT' : 'WATCH', score, (no ? 'failed safety: ' : '') + gap.text); }
   step('Safety', safe.state === 'clean' ? 'ok' : 'warn', `${safe.source ? safe.source + ': ' : ''}${safe.detail}.`);
   score += safe.state === 'clean' ? 4 : safe.state === 'warnings' ? -2 : -4;
 
@@ -345,7 +358,7 @@ async function think(row, s, brain) {
   if (s.learning && brain && brain.ready && seen >= 100) {
     const b = buckets(f);
     for (const [k, v] of Object.entries(b)) { const w = brain.weights[k] && brain.weights[k][v]; if (w && Math.abs(w) >= 0.5) { adj += w; notes.push(`${v} ${k === 'setup' ? 'setups' : ''} ${w > 0 ? '+' : ''}${w.toFixed(1)}`.replace(/\s+/g, ' ')); } }
-    const own = fromTrades(f, kv.get('trade-lessons', null)); if (Math.abs(own) >= 0.5) { adj += own; notes.unshift(`its own past trades ${own > 0 ? '+' : ''}${own.toFixed(1)}`); }
+    const own = fromTrades(f, kv.get('trade-lessons', null), row.name, row.symbol); if (Math.abs(own) >= 0.5) { adj += own; notes.unshift(`its own past trades ${own > 0 ? '+' : ''}${own.toFixed(1)}`); }
     const hold = holdPoints(f, row.name, row.symbol); if (Math.abs(hold) >= 0.5) { adj += hold; notes.unshift(`coins like this ${hold > 0 ? 'held up' : 'faded'} over days ${hold > 0 ? '+' : ''}${hold.toFixed(1)}`); }
     adj = Math.max(-20, Math.min(20, adj));
     step('Memory', adj > 0 ? 'ok' : adj < 0 ? 'warn' : 'ok', notes.length ? `From ${brain.samples} past outcomes: ${notes.slice(0, 5).join(', ')}. Net ${adj > 0 ? '+' : ''}${adj.toFixed(1)} points.` : `Nothing learned applies to this coin yet (${brain.samples} outcomes so far).`);

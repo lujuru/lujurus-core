@@ -34,6 +34,11 @@ Code for John's own server (Oracle Cloud Always Free: 4 Arm cores, 24 GB memory,
 
 ## Trade lanes
 - `server/study.mjs` looks every judged coin up again a day or more later (for 21 days), learns per chain which traits held up, and tests that on coins it has not seen before it may add points. It also replays each coin with several ways of selling. Each first result is posted once.
+- `server/debrief.mjs` is the trade diary: why it bought, what happened, what it could have known, how often that went wrong
+  before, and what changes. Saved in the `debriefs` table, posted to `logs`, shown on HQ's Brain tab. A weekly card sums it up.
+  Scores still move only through patterns over many coins, never one trade.
+- `unproven` in `server/analyst.mjs`: outside Solana, a coin with no holder data is not bought, and one without a proven
+  liquidity lock must be a day old with 300 holders and $50k in the pool. Coins named after company stocks are refused.
 - `LANES` and `exitRules` in `server/desk.mjs`. Main, Early and Momentum use the exits in settings. `server/hold.mjs` judges every open coin every 5 minutes on pool, buyers, activity, safety and story, never on price. Strong coins (only kinds that held up before on their chain) skip the "went nowhere" limit, with the same stop loss; weak ones are sold once they lose money. It also turns the desk's own closed trades into score points (after 20 coins, at most 8 either way). Runner buys what Main buys and holds longer. Revival buys coins past Main's age limit (up to 60 days) when they wake up, and holds like Runner. Random is the control.
 - Decisions on older coins carry `"old":true` and stay out of the Random control and the Brain, so Main's results stay comparable.
 - `server/test/together.test.mjs` runs every bot, HQ's data, the Discord cards and the commands on one made-up market.

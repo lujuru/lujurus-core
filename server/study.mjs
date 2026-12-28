@@ -10,7 +10,7 @@ import { replay, PLANS, MORE_PLANS } from './aftermath.mjs';
 import { sheet, colors as C } from './cards.mjs';
 
 const DAY = 864e5, FOLLOW = 21 * DAY, AGAIN = 12 * 3600e3, NEED = 200, MIN_N = 25, K = 30, BATCH = 30;
-const LABEL = { ...BUCKET_LABEL, theme: 'Theme of the name', people: 'Number of holders', dev: 'Developer still holds', locked: 'Liquidity locked', linked: 'Linked wallets', score: "The Analyst's score" };
+export const LABEL = { ...BUCKET_LABEL, theme: 'Theme of the name', people: 'Number of holders', dev: 'Developer still holds', locked: 'Liquidity locked', linked: 'Linked wallets', score: "The Analyst's score" };
 const THEMES = [['animals', /dog|inu|shib|cat|kitty|pepe|frog|bull|bear|ape|monkey|hamster|penguin|duck|goat|bird|fish|whale|wolf|fox|lion|tiger|panda/], ['AI', /\bai\b|\bagi\b|gpt|agent|robot|neural|claude|grok|openai/],
   ['politics', /trump|biden|maga|elon|musk|president|vance|america|politic|senat/], ['stocks and money', /stock|bank|fund|etf|wall ?st|nasdaq|dollar|gold|rich|money|bitcoin|btc/], ['games', /game|play|arcade|pixel|quest/], ['internet jokes', /meme|wojak|chad|gigachad|based|rizz|brain ?rot|sigma|skibidi|lol|moon|pump/]];
 export const theme = (name, symbol) => { const t = `${name || ''} ${symbol || ''}`.toLowerCase(); return THEMES.find(([, r]) => r.test(t))?.[0] || 'something else'; };
