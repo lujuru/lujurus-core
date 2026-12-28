@@ -68,6 +68,27 @@ function enqueue(job, first = false) {
   pump().catch(e => me?.fail(e, 'Alert queue interrupted'));
   return true;
 }
+// Trade cards waiting to be sent are written down, so a restart (every update is one) does not lose them.
+const PENDING = 'alert-pending', settled = job => { if (job.key) kv.set(PENDING, kv.get(PENDING, []).filter(x => x.key !== job.key)); };
+function event(e, a, only = null) {
+  const add = (part, job, first = false) => {
+    const key = e.id + part; if (!job || (only && !only.has(key))) return;
+    if (enqueue(Object.assign(job, { key }), first) && !only) kv.set(PENDING, [...kv.get(PENDING, []), { key, id: e.id, at: e.at }]);
+  };
+  if (!e.ref) return;
+  const ref = +e.ref;
+  if (e.kind === 'buy' && a.buys) { add('card', buyJob(ref, e.at), true); add('call', callJob(ref, e.at), true); }   // the call goes ahead of the plain card: it is the one that pings
+  else if (e.kind === 'sell') { if (a.sells) add('card', tradeJob('sell', ref, e.at)); add('win', winJob(ref, e.at)); }
+  else if (e.kind === 'add' && a.buys) add('card', tradeJob('add', ref, e.at));
+  else if (e.kind === 'partial' && a.partials) add('card', tradeJob('partial', ref, e.at));
+  else if (e.kind === 'signal' && a.signals) add('card', signalJob(ref));
+}
+// After a restart: send what was still waiting, unless it is over an hour old.
+export function resume(now = Date.now()) {
+  const left = kv.get(PENDING, []).filter(x => now - x.at < 3600e3), keys = new Set(left.map(x => x.key)); kv.set(PENDING, left);
+  for (const id of new Set(left.map(x => x.id))) { const e = db.prepare('SELECT * FROM events WHERE id = ?').get(id); if (e) event(e, alertSettings(), keys); }
+  return left.length;
+}
 async function pump() {
   if (busy) return; busy = true;
   try {
@@ -77,7 +98,7 @@ async function pump() {
         const { msg, png, filename, to } = await job();
         // Also on the website (posts.mjs). A retry does not save it twice.
         if (!job.kept) { job.kept = true; try { keep({ msg, png, filename }, !to ? 'activity' : to === channelId(kv, 'wins') ? 'wins' : to === channelId(kv, 'logs') ? 'logs' : 'activity'); } catch (e) { console.error('keeping a post', e.message); } }
-        await send(msg, png, filename, to); queue.shift(); job.sent?.(); me?.done(`Sent ${filename}`); }
+        await send(msg, png, filename, to); queue.shift(); settled(job); job.sent?.(); me?.done(`Sent ${filename}`); }
       catch (e) {
         if (e.wait || e.transient) {
           job.retries = (job.retries || 0) + 1;
@@ -86,7 +107,7 @@ async function pump() {
             continue;
           }
         }
-        queue.shift(); kv.set('alert-error', { at: Date.now(), text: e.message }); me?.fail(e, 'Could not post a card to Discord');
+        queue.shift(); settled(job); kv.set('alert-error', { at: Date.now(), text: e.message }); me?.fail(e, 'Could not post a card to Discord');
       }
       await new Promise(r => setTimeout(r, 1000));
     }
@@ -233,6 +254,7 @@ export function startAlerts() {
   if (token) startAftermath({ post: (cards, sent) => enqueue(asLog(Object.assign(async () => ({ png: cards(), filename: 'after-the-sale.png', msg: {} }), { sent }))) });
   // Start from now: never flood the channel with old trades.
   if (kv.get('alert-last', null) == null) kv.set('alert-last', db.prepare('SELECT COALESCE(MAX(id),0) m FROM events').get().m);
+  if (token) resume();
   let tick = 0;
   setInterval(() => {
     const a = alertSettings(), report = tick++ % 10 === 0;
@@ -242,19 +264,7 @@ export function startAlerts() {
     for (const e of rows) {
       if (queue.length >= capacity - 1) break; // A buy or a win needs two places. Keep the cursor before unscheduled alerts.
       last = e.id;
-      if (e.kind === 'buy' && a.buys && e.ref) {
-        enqueue(buyJob(+e.ref, e.at), true);
-        const call = callJob(+e.ref, e.at);
-        if (call) enqueue(call, true);   // ahead of the plain card: it is the one that pings
-      }
-      else if (e.kind === 'sell' && e.ref) {
-        if (a.sells) enqueue(tradeJob('sell', +e.ref, e.at));
-        const win = winJob(+e.ref, e.at);
-        if (win) enqueue(win);
-      }
-      else if (e.kind === 'add' && a.buys && e.ref) enqueue(tradeJob('add', +e.ref, e.at));
-      else if (e.kind === 'partial' && a.partials && e.ref) enqueue(tradeJob('partial', +e.ref, e.at));
-      else if (e.kind === 'signal' && a.signals && e.ref) enqueue(signalJob(+e.ref));
+      event(e, a);
     }
     kv.set('alert-last', last);
     // Daily card once a day at the chosen Eastern-time hour.

@@ -143,3 +143,15 @@ test('every buy the bot chose is a call in the wins channel, once per coin, in o
   assert.ok(close(a, 0.4), 'a small win pings too'); assert.equal(close(a, 0.001), null); assert.equal(close(a, -30), null);
   assert.ok(close(add('random', 'P9'), 50), 'every card in the wins channel pings');
 });
+test('a card still waiting when the server restarts is sent afterwards, once', async () => {
+  const { resume } = await import('../alerts.mjs'), at = Date.now(), real = globalThis.fetch, sent = [];
+  const id = +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, size_usd, qty, remaining, cost_usd, status, closed_at, proceeds_usd, pnl_usd) VALUES ('main','solana','R1','LOSTCARD',?,1,40,40,0,40,'closed',?,30,-10)").run(at - 9e5, at).lastInsertRowid;
+  db.prepare("INSERT INTO fills (position_id, at, side, fill_price, qty, usd, reason) VALUES (?,?,'sell',0.75,40,30,'STOP_LOSS')").run(id, at);
+  const ev = (t, ref) => +db.prepare("INSERT INTO events (at, bot, kind, text, ref) VALUES (?, 'executor', 'sell', 'x', ?)").run(t, String(ref)).lastInsertRowid, a = ev(at, id), old = ev(at - 2 * 3600e3, id);
+  desk.kv.set('alert-last', old); // the normal loop has already seen both
+  desk.kv.set('alert-pending', [{ key: a + 'card', id: a, at }, { key: old + 'card', id: old, at: at - 2 * 3600e3 }]);
+  globalThis.fetch = async (u, init) => { if (init?.body?.get) sent.push(JSON.parse(init.body.get('payload_json')).attachments[0]?.description); return new Response('{}', { status: 200 }); };
+  try { assert.equal(resume(), 1); for (let i = 0; i < 60 && desk.kv.get('alert-pending', []).length; i++) await new Promise(r => setTimeout(r, 100)); }
+  finally { globalThis.fetch = real; }
+  assert.equal(sent.filter(t => /LOSTCARD/.test(t)).length, 1); assert.deepEqual(desk.kv.get('alert-pending'), []); assert.equal(resume(), 0);
+});

@@ -84,7 +84,7 @@ export function findings() {
   return { total, checked: rows.length, coins, reasons, tests: tests.length, plans, better };
 }
 const tone = v => v > 0 ? C.up : v < 0 ? C.down : C.ink2;
-export function soldCards(f = findings()) {
+export function soldCards(f = findings(), test = null) {
   const n = f.coins.length, over = x => f.coins.filter(c => c.up >= x).length;
   if (!n) return sheet({ kicker: 'After the sale', title: 'Still collecting prices', sub: `${f.total} closed trades to go back over. This fills in on its own.` });
   const ran = f.coins.filter(c => c.up >= 20).slice(0, 8), t = tradeLessons();
@@ -94,6 +94,7 @@ export function soldCards(f = findings()) {
     f.reasons.length && { head: 'Rose 50% or more, by why it sold' }, f.reasons.length && { rows: f.reasons.map(x => [WHY[x.k] || x.k, `${x.ran} of ${x.n}`]) },
     { head: 'The same buys with other selling rules' }, f.tests ? { rows: f.plans.map(p => [p.name, pct(p.avg) + ' a trade', tone(p.avg)]) } : null,
     { text: !f.tests ? 'Needs trades at least 2 days old.' : f.tests < ENOUGH ? `Only ${f.tests} buys so far. ${ENOUGH} are needed before this means much.` : f.better ? `${f.better.name} beat your exit settings in both the older and the newer half of ${f.tests} buys.` : `No other plan beat your exit settings in both halves of ${f.tests} buys.`, font: 'sans16' },
+    test && { text: `The bigger test of selling rules has tried ${test.done} coins that passed the safety check${test.left ? `, ${test.left} to go` : ''}. The report goes to logs.`, font: 'sans16' },
     { head: 'What its own trades taught it' }, t.lessons.length ? { list: t.lessons.map(x => x.text) } : null, { text: t.n < t.need ? `${t.n} coins bought and sold so far. It starts adjusting after ${t.need}.` : `From ${t.n} coins bought and sold, ${t.won} made money. These add or take points when it buys and when it decides to hold.`, font: 'sans16' }] });
 }
 

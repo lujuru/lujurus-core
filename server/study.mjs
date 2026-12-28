@@ -118,8 +118,10 @@ export function report(v = learn()) {
 /* ---------- which selling rules would have worked ---------- */
 // Pretends to buy each judged coin at the price it had, and sells it by each set of rules on the real 15-minute prices.
 // Coins that passed the safety check come first, best score first: those are the ones it could really have bought.
-const RULES = [...PLANS, ...MORE_PLANS], REPORT_AT = 120;
+const RULES = [...PLANS, ...MORE_PLANS], REPORT_AT = 120, ENOUGH = 40;
 const plansTable = () => db.exec('CREATE TABLE IF NOT EXISTS long_plans (key TEXT PRIMARY KEY, at INTEGER, plans TEXT, safe INTEGER)');
+// Coins that passed the safety check and still have to be tried. The report goes out at 120, or earlier when there are no more.
+export const untried = (now = Date.now()) => { table(); plansTable(); return db.prepare(`SELECT COUNT(*) n FROM long_view v JOIN decisions d ON d.id = v.decision_id WHERE d.pair IS NOT NULL AND v.at < ? AND v.key NOT IN (SELECT key FROM long_plans) AND (d.features LIKE '%"safety":"clean"%' OR d.features LIKE '%"safety":"warnings"%')`).get(now - 2 * DAY).n; };
 export async function trySelling(now = Date.now()) {
   plansTable();
   const x = db.prepare(`SELECT v.key, v.chain, v.token, v.at, d.pair, d.price, d.features FROM long_view v JOIN decisions d ON d.id = v.decision_id WHERE d.pair IS NOT NULL AND v.at < ? AND v.key NOT IN (SELECT key FROM long_plans)
@@ -163,7 +165,7 @@ export function startStudy({ post = null } = {}) {
   let trying = false;
   setInterval(async () => {
     if (trying) return; trying = true;
-    try { table(); await trySelling(); if (post && !toldSelling && !kv.get('selling-sent', false)) { const x = selling(); if (x.n >= REPORT_AT) toldSelling = post(sellingReport(x), () => kv.set('selling-sent', true)) !== false; } }
+    try { table(); await trySelling(); if (post && !toldSelling && !kv.get('selling-sent', false)) { const x = selling(); if (x.n >= REPORT_AT || (x.n >= ENOUGH && !untried())) toldSelling = post(sellingReport(x), () => kv.set('selling-sent', true)) !== false; } }
     catch (e) { console.error('selling study', e.message); }
     finally { trying = false; }
   }, 40e3).unref();

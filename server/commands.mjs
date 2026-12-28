@@ -19,6 +19,7 @@ import { alertSettings, notify, copyButton } from './alerts.mjs';
 import { look, coinLogo, researchCards, researchLinks, netName, NETWORKS, PAGES } from './lookup.mjs';
 import { normalize } from './token-check.mjs';
 import { findings, soldCards } from './aftermath.mjs';
+import { selling, untried } from './study.mjs';
 import { caller } from './channels.mjs';
 
 const API = 'https://discord.com/api/v10', PATH = '/discord/interactions';
@@ -153,7 +154,7 @@ export async function researchMessage(address, network = 'auto', page = 'report'
   return { files: researchCards(r, page), alt: `${r.name} ($${r.symbol}): ${g.score}/10, ${g.label}. Rug check: ${g.rug}.${r.story && page === 'report' ? ' ' + (r.story.by === 'ai' ? 'Story: ' : 'Story, own words: ') + r.story.text : ''}`.slice(0, 900), components: [
     row(...PAGES.map(([id, label]) => button(label, `r:${id}:${r.chain}:${r.addr}`, id === page ? 1 : 2))), row(copyButton(r.addr), ...researchLinks(r).map(x => link(...x))), row(again)] };
 }
-const soldMessage = () => { const f = findings(); return { files: soldCards(f), alt: `${f.coins.filter(c => c.up >= 20).length} of ${f.coins.length} coins went up 20% or more after being sold.`, components: [row(button('Refresh', 'sold'))] }; };
+const soldMessage = () => { const f = findings(), test = { done: selling().n, left: untried() }; return { files: soldCards(f, test), alt: `${f.coins.filter(c => c.up >= 20).length} of ${f.coins.length} coins went up 20% or more after being sold. Selling rules tried on ${test.done} coins, ${test.left} to go.`, components: [row(button('Refresh', 'sold'))] }; };
 
 /* ---------- Discord calls in ---------- */
 export function signedByDiscord(key, signature, timestamp, raw, now = Date.now()) {
