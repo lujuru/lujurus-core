@@ -56,7 +56,7 @@ export function stopped(f) { const on = kv.get('diary-stops', []); return on.len
 function stopsCard(old, on) {
   const added = on.filter(x => !old.some(y => y.id === x.id)), gone = old.filter(x => !on.some(y => y.id === x.id)); if (!added.length && !gone.length) return null;
   const lines = [...added.map(x => ['I stop buying these', `Coins where ${x.text}. ${x.lost} of ${x.n} lost money, ${pct(x.net * 100, 0)} on average. Coins without that: ${pct(x.rest * 100, 0)}.`]), ...gone.map(x => ['Allowed again', `Coins where ${x.text}. The newer trades no longer show it is a problem.`])];
-  return { files: sheet({ kicker: 'Trade diary · my own rules', title: added.length ? 'New rule from my trades' : 'I dropped a rule', sub: 'True in both the older and the newer half of the trades.', foot: 'The Random lane still buys them, to keep testing this', blocks: lines.flatMap(([h, t]) => [{ head: h }, { text: t }]) }), alt: `My own rules changed. ${lines.map(([h, t]) => `${h}: ${t}`).join(' ')}`, color: 0x075abe };
+  return { files: sheet({ kicker: 'Trade diary · my own rules', title: added.length ? 'New rule from my trades' : 'I dropped a rule', sub: 'True in both the older and the newer half of the trades.', foot: 'The Random lane still buys them, to keep testing this', blocks: lines.flatMap(([h, t]) => [{ head: h }, { text: t }]) }), alt: `My own rules changed. ${lines.map(([h, t]) => `${h}: ${t}`).join(' ')}` };
 }
 const cap = s => s[0].toUpperCase() + s.slice(1), list = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a.at(-1);
 
@@ -99,7 +99,7 @@ const save = (kind, rows, e, at) => db.prepare('INSERT INTO debriefs (at, kind, 
 export function entryCard(e, rows) {
   const lanes = rows.map(x => LANES[x.lane]?.name || x.lane), sum = rows.reduce((a, x) => a + x.cost_usd, 0);
   return { files: sheet({ kicker: e.kind === 'buy' ? 'Trade diary · bought' : e.kind === 'later' ? 'Trade diary · looking back' : 'Trade diary · sold', title: e.title, side: e.kind === 'sell' ? signed(e.pnl) : null, sideColor: e.pnl > 0 ? C.up : C.down, sub: `${CHAINS[rows[0].chain]?.label || rows[0].chain} · ${list(lanes)} · ${money(sum)} of paper money`, blocks: e.lines.flatMap(([h, t]) => [{ head: h }, { text: t }]) }),
-    alt: `${e.title}. ${e.lines.map(([h, t]) => `${h}: ${t}`).join(' ')}`, color: e.kind === 'buy' ? 0x075abe : (e.pnl ?? 1) > 0 ? 0x027756 : 0xbd3549, sale: e.kind === 'sell', token: rows[0].token, chain: rows[0].chain };
+    alt: `${e.title}. ${e.lines.map(([h, t]) => `${h}: ${t}`).join(' ')}`, sale: e.kind === 'sell', token: rows[0].token, chain: rows[0].chain };
 }
 // One round: new buys, new sales, then sales worth a second look. Returns the cards to post.
 export function round(now = Date.now(), wait = 45e3) {
@@ -128,7 +128,7 @@ export function lessonsCard() {
   const sg = SIGNS.map(([id, text, t]) => { const x = all.filter(y => t(y.f)); return { text, n: x.length, won: x.filter(y => y.pnl > 0).length, net: x.reduce((a, y) => a + y.pnl, 0) / (x.reduce((a, y) => a + y.cost, 0) || 1) * 100 }; }).filter(x => x.n >= 5).sort((a, b) => a.net - b.net);
   const total = by.reduce((a, x) => a + x.pnl, 0), n = by.reduce((a, x) => a + x.n, 0);
   return { n, files: sheet({ kicker: 'Trade diary', title: `What ${n} finished trades taught me`, side: signed(total), sideColor: total > 0 ? C.up : C.down, foot: 'Paper trades · one line per coin', blocks: [{ head: 'How they ended' }, { rows: by.map(x => [`${name[x.k] || x.k} · ${x.n}`, signed(x.pnl), x.pnl > 0 ? C.up : C.down]) }, sg.length && { head: 'What I could see when buying' }, sg.length && { rows: sg.map(x => [cap(x.text), `${x.won} of ${x.n} won · ${pct(x.net, 0)}`, x.net > 0 ? C.up : C.down]) }] }),
-    alt: `${n} finished trades, ${signed(total)}. Ended: ${by.map(x => `${x.k} ${x.n} ${signed(x.pnl)}`).join('; ')}. Signs (won/coins/result): ${sg.map(x => `${x.text} ${x.won}/${x.n}/${pct(x.net, 0)}`).join('; ')}.`, color: 0x075abe };
+    alt: `${n} finished trades, ${signed(total)}. Ended: ${by.map(x => `${x.k} ${x.n} ${signed(x.pnl)}`).join('; ')}. Signs (won/coins/result): ${sg.map(x => `${x.text} ${x.won}/${x.n}/${pct(x.net, 0)}`).join('; ')}.` };
 }
 export function startDebriefs({ post }) {
   let looked = 0;

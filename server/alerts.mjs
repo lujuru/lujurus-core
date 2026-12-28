@@ -32,8 +32,8 @@ let me = null, token = null, busy = false;
 const queue = [];
 const usd = n => (n < 0 ? '-$' : '$') + Math.abs(n).toFixed(2);
 
-// The only plain text is a ping (buyPing, winPing) and the contract address in a copy box. Everything else is a picture card.
-// On a phone the box is hard to copy from, so "Copy address" answers with a message that holds only the address.
+// The only plain text is a ping (buyPing, winPing). Everything else is a picture card, with a side bar in that picture's color.
+// "Copy address" answers with a message that holds only the address, which is easy to copy on a phone.
 // Link buttons open the chart and the coin's page. Nothing links to HQ.
 export const copyButton = token => ({ type: 2, style: 1, label: 'Copy address', custom_id: 'copy:' + token });
 const CHART = { solana: 'solana', bsc: 'bsc', base: 'base', robinhood: 'robinhood', ethereum: 'ethereum' };
@@ -42,14 +42,14 @@ function coinBits(chain, token) {
   const btn = [copyButton(token), { type: 2, style: 5, label: 'Chart', url: chart }];
   if (chain === 'solana') btn.push({ type: 2, style: 5, label: 'Solscan', url: `https://solscan.io/token/${token}` });
   if (chain === 'solana' && /pump$/i.test(token)) btn.push({ type: 2, style: 5, label: 'pump.fun', url: `https://pump.fun/coin/${token}` });
-  return { chain, token, embed: {}, components: [{ type: 1, components: btn }] };
+  return { chain, token, components: [{ type: 1, components: btn }] };
 }
 async function send(msg, png, filename, to = alertSettings().channelId) {
   if (!token) throw new Error('DISCORD_TOKEN is not set on the server');
   const fd = new FormData();
   // png: one picture, or a list for a report that needs several.
   const files = await drawn(png), name = k => asFile(files[k], k ? `${k + 1}-${filename}` : filename).name;
-  const embeds = files.length ? files.map((_, k) => ({ ...(k ? {} : msg.embed), color: barOf(files[k]), image: { url: 'attachment://' + name(k) } })) : [msg.embed || {}];
+  const embeds = files.length ? files.map((_, k) => ({ color: barOf(files[k]), image: { url: 'attachment://' + name(k) } })) : [msg.embed || {}];
   fd.append('payload_json', JSON.stringify({ content: msg.content || '', embeds, components: msg.components || [], allowed_mentions: { parse: [], users: msg.ping ? [msg.ping] : [] }, attachments: files.map((_, k) => ({ id: k, filename: name(k), description: (msg.alts?.[k] ?? (k ? undefined : msg.alt))?.slice(0, 1000) })) }));
   files.forEach((f, k) => fd.append(`files[${k}]`, new Blob([f], { type: asFile(f, '').type }), name(k)));
   const r = await fetch(`${API}/channels/${to}/messages`, { method: 'POST', headers: { Authorization: 'Bot ' + token, 'User-Agent': 'DiscordBot (paper-desk, 1.0)' }, body: fd, signal: AbortSignal.timeout(15000) });
@@ -116,9 +116,8 @@ export function tradeJob(kind, posId, at = Date.now()) {
     const pnl = side === 'sell' ? p.pnl_usd : null;
     const st = laneStats(p.lane), png = tradeCard(side, p, { at, logo: await coinLogo(p.chain, p.token), record: { wins: st.wins, trades: st.trades }, usd: f.usd || p.cost_usd, pnl, fill: f.fill_price, quote: f.quote_price, qty: f.qty, fraction: p.qty ? f.qty / p.qty : 0.5,
       reasonText: reasonText(f.reason || p.exit_reason || ''), setup: p.setup || d?.setup, score: p.score ?? d?.score, s: exitRules(p.lane, settings()) });
-    const col = side === 'buy' || side === 'add' ? 0x075abe : side === 'partial' || pnl >= 0 ? 0x027756 : 0xbd3549;
     const alt = `Paper trade, ${p.lane} lane. ${side === 'buy' ? (p.conviction ? 'Conviction buy:' : 'Bought') : side === 'add' ? `Added ${money(f.usd)} to` : side === 'partial' ? 'Took profit on part of' : 'Sold'} ${coinName(p)}. Invested ${money(p.cost_usd)}.${side === 'sell' ? ` Result ${signed(pnl)}, ${reasonText(f.reason || p.exit_reason || '')}.` : ''}`;
-    return { msg: { ...coinBits(p.chain, p.token, col), alt, position: p.id }, png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
+    return { msg: { ...coinBits(p.chain, p.token), alt, position: p.id }, png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
   };
 }
 // Pings John in the wins channel. His rule (Dec 28): one plain sentence, "I bought X", nothing else. The card holds the details.
@@ -167,24 +166,24 @@ export function dailyJob(title = 'Daily P&L', allTime = false) {
     const png = dailyCard({ at: Date.now(), lanes, series, title, span: allTime ? 'so far' : 'today' });
     const main = lanes.find(l => l.id === 'main') || lanes[0] || { today: 0, equity: 0 };
     const alt = `${title}. ${lanes.map(l => `${l.name}: ${signed(l.today)} ${allTime ? 'so far' : 'today'}, ${l.trades} closed trades, ${l.open} open, ${money(l.equity)} in total`).join('. ')}.`;
-    return { msg: { alt, embed: { color: (main.today || 0) >= 0 ? 0x027756 : 0xbd3549 } }, png, filename: 'daily-pnl.png' };
+    return { msg: { alt }, png, filename: 'daily-pnl.png' };
   };
 }
 function signalJob(decId) {
   return async () => {
     const d = db.prepare('SELECT * FROM decisions WHERE id = ?').get(decId);
     if (!d) throw new Error('decision gone');
-    return { msg: { ...coinBits(d.chain, d.token, 0x075abe), alt: `Signal: ${d.symbol}, ${d.verdict}, score ${Math.round(d.score || 0)}` }, png: signalCard(d, parse(d.steps, [])), filename: `signal-${d.id}.png` };
+    return { msg: { ...coinBits(d.chain, d.token), alt: `Signal: ${d.symbol}, ${d.verdict}, score ${Math.round(d.score || 0)}` }, png: signalCard(d, parse(d.steps, [])), filename: `signal-${d.id}.png` };
   };
 }
 
 // A notice as a card. A link inside it becomes a button, because a picture cannot be clicked.
 export function noticeJob(title, description, good = false) {
-  const url = String(description).match(/https:\/\/\S+/)?.[0], text = url ? description.replace(url, 'use the button below.') : description, color = good ? 0x027756 : 0xbd3549, alt = `${title}. ${text}`;
+  const url = String(description).match(/https:\/\/\S+/)?.[0], text = url ? description.replace(url, 'use the button below.') : description, alt = `${title}. ${text}`;
   const components = url ? [{ type: 1, components: [{ type: 2, style: 5, label: 'Open the link', url }] }] : [];
   return async () => {
-    try { return { png: sheet({ kicker: 'Paper desk', title, side: good ? 'Back' : null, sideColor: '#027756', blocks: text.split('\n').map(t => ({ text: t })) }), filename: 'notice.png', msg: { alt, components, embed: { color } } }; }
-    catch { return { png: null, filename: 'notice', msg: { components, embed: { color, title, description: text } } }; }   // a notice must arrive even if drawing fails
+    try { return { png: sheet({ kicker: 'Paper desk', title, side: good ? 'Back' : null, sideColor: '#027756', blocks: text.split('\n').map(t => ({ text: t })) }), filename: 'notice.png', msg: { alt, components } }; }
+    catch { return { png: null, filename: 'notice', msg: { components, embed: { title, description: text } } }; }   // a notice must arrive even if drawing fails
   };
 }
 // Reports and notices go to the logs channel. Until it exists they go where the trade cards go.
@@ -239,11 +238,11 @@ export function startAlerts() {
     if (!kv.get('ping-user', null)) setTimeout(findOwner, 5e3).unref();
   }
   // John asked on Dec 28 why it buys less. One report, sent once; /bots shows the same any time.
-  if (token && !kv.get('buying-sent', false)) setTimeout(() => enqueue(asLog(Object.assign(async () => { const m = buyingMessage(); return { png: m.files, filename: 'buying.png', msg: { alt: m.alt, embed: { color: 0x075abe } } }; }, { sent: () => kv.set('buying-sent', true) }))), 60e3).unref();
+  if (token && !kv.get('buying-sent', false)) setTimeout(() => enqueue(asLog(Object.assign(async () => { const m = buyingMessage(); return { png: m.files, filename: 'buying.png', msg: { alt: m.alt } }; }, { sent: () => kv.set('buying-sent', true) }))), 60e3).unref();
   try { backfill([() => { const c = lessonsCard(); return c.n ? c : null; }, () => kv.get('study-sent', false) ? { files: report().files } : null]); } catch (e) { console.error('older posts', e.message); }
-  startDebriefs({ post: c => token && enqueue(asLog(async () => ({ png: c.files, filename: 'diary.png', msg: { alt: c.alt, ...(c.token ? coinBits(c.chain, c.token, c.color) : { embed: { color: c.color } }) } }))) });
-  startStudy({ post: token ? (r, sent) => enqueue(asLog(Object.assign(async () => ({ png: r.files, filename: 'long-look.png', msg: { alts: r.alts, embed: { color: 0x075abe } } }), { sent }))) : null });
-  if (token) startAftermath({ post: (cards, sent) => enqueue(asLog(Object.assign(async () => ({ png: cards(), filename: 'after-the-sale.png', msg: { embed: { color: 0x075abe } } }), { sent }))) });
+  startDebriefs({ post: c => token && enqueue(asLog(async () => ({ png: c.files, filename: 'diary.png', msg: { alt: c.alt, ...(c.token ? coinBits(c.chain, c.token) : {}) } }))) });
+  startStudy({ post: token ? (r, sent) => enqueue(asLog(Object.assign(async () => ({ png: r.files, filename: 'long-look.png', msg: { alts: r.alts } }), { sent }))) : null });
+  if (token) startAftermath({ post: (cards, sent) => enqueue(asLog(Object.assign(async () => ({ png: cards(), filename: 'after-the-sale.png', msg: {} }), { sent }))) });
   // Start from now: never flood the channel with old trades.
   // One card by itself after this update, so John can see alerts reach Discord without pressing anything.
   // It shows the real results so far. Sent once; a later restart does not repeat it.

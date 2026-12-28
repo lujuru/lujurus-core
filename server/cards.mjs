@@ -241,7 +241,7 @@ const initial = t => (clean(t).match(/[A-Za-z0-9]/)?.[0] || '?').toUpperCase();
 // facts: six [label, value, color]. extra: { logo, record: { wins, trades } }
 function coinCard({ lane, at, state, pnl, percent, label, invested, entry, current, facts, extra = {} }) {
   const c = new Card(SW, 700), L = 44, R = SW - 45, name = LANE[lane] || lane || 'Paper', T = c.scene(318, 103, [28, 318, SW - 56, 267]), col = pnl > 0.004 ? T.up : pnl < -0.004 ? T.down : T.textSoft;
-  c.calm(16, 16, SW - 16, 306);
+  c.calm(16, 16, SW - 16, 306); if (!T.dark) c.calm(SW / 2 + 60, 594, SW - 12, 690);
   // the lane, what happened, and when
   c.circle(73, 72, 29, T.dot); c.text('bold30', initial(name), 73, 54, '#fefefe', { align: 'center' });
   c.text('bold22', name + ' lane', 118, 42, T.ink);

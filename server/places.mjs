@@ -167,7 +167,7 @@ export const PLACES = {
     },
     foot({ b, T, of, shade, x, y, U, near, dark, range }) {
       for (let i = 0; i < 60; i++) { const u = b.m.rnd(); line(b, x(u), y(1), x(u + range(-0.006, 0.006)), y(0), range(4, 9) * U, of('trunk', 0.2 + b.m.rnd() * 0.4), 0.55); } b.mistBand(0.6, 0.45, T.mist, 0.55); b.poly([[x(0.4), y(1)], [x(0.485), y(0.5)], [x(0.515), y(0.5)], [x(0.6), y(1)]], T.mist, 0.5);
-      for (const s of [-1, 1]) for (let k = 0; k < 4; k++) { const X = x(0.5) + s * (34 + k * 30) * U, h = (0.2 + k * 0.1) * b.h; box(b, X - (2 + k) * U, y(0.72 + k * 0.08), (4 + 2 * k) * U, h, dark(0.4)); lamp(b, X, y(0.72 + k * 0.08) - h, (3 + k * 1.4) * U, T); } for (let i = 0; i < 14; i++) { const d = b.m.rnd() * 0.24, X = x(i % 2 ? 1 - d : d); line(b, X, y(1), X, y(0), range(10, 16) * U, shade('trunk', 0.45), 0.95); }
+      for (const s of [-1, 1]) for (let k = 0; k < 4; k++) { const X = x(0.5) + s * (34 + k * 30) * U, h = (0.2 + k * 0.1) * b.h; box(b, X - (2 + k) * U, y(0.72 + k * 0.08), (4 + 2 * k) * U, h, dark(0.4)); lamp(b, X, y(0.72 + k * 0.08) - h, (3 + k * 1.4) * U, T); } for (let i = 0; i < 14; i++) { const d = b.m.rnd() * 0.24, X = x(i % 2 ? 1 - d : d); line(b, X, y(1), X, y(0), range(10, 16) * U, T.dark ? shade('trunk', 0.45) : of('trunk', 0.45), 0.95); }
     },
   },
   // A quiet countryside: a lone tree, a railway and power lines.

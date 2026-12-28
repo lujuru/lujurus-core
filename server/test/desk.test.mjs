@@ -118,7 +118,7 @@ test('the wins channel gets closed trades with a profit, and nothing else', asyn
   assert.equal(winJob(win, Date.now()), null, 'nothing before the channel exists');
   desk.kv.set('channel-jobs', { x: { done: 1, channels: { wins: '555' } } });
   const card = await winJob(win, Date.now())();
-  assert.equal(card.to, '555'); assert.equal(card.msg.embed.color, 0x027756); assert.ok(card.png.length > 1000);
+  assert.equal(card.to, '555'); assert.ok(card.png.length > 1000);
   for (const pnl of [-5, 0, 0.001, null]) assert.equal(winJob(add(pnl), Date.now()), null);
 });
 test('every buy the bot chose is a call in the wins channel, once per coin, in one plain sentence', async () => {
