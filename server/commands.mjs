@@ -145,7 +145,7 @@ export async function researchMessage(address, network = 'auto', page = 'report'
   if (r.error) return { ...say(r.error, null, RED, { kicker: 'Token research' }), components: [row(again)] };
   if (r.nets) { const a = normalize(address); return { ...say('Which network?', 'This address has a coin on more than one network.', BLUE, { kicker: 'Token research' }), components: [row(...r.nets.slice(0, 5).map(n => button(netName(n), `r:report:${n}:${a}`, 1)))] }; }
   const g = r.grade;
-  return { files: researchCards(r, page), color: g.rug === 'Fail' ? RED : g.rug === 'Pass' ? GREEN : 0xb07a00, alt: `${r.name} ($${r.symbol}): ${g.score}/10, ${g.label}. Rug check: ${g.rug}.`, components: [
+  return { files: researchCards(r, page), color: g.rug === 'Fail' ? RED : g.rug === 'Pass' ? GREEN : 0xb07a00, alt: `${r.name} ($${r.symbol}): ${g.score}/10, ${g.label}. Rug check: ${g.rug}.${r.story && page === 'report' ? ' ' + (r.story.by === 'ai' ? 'Story: ' : 'Story, own words: ') + r.story.text : ''}`.slice(0, 900), components: [
     row(...PAGES.map(([id, label]) => button(label, `r:${id}:${r.chain}:${r.addr}`, id === page ? 1 : 2))), row(copyButton(r.addr), ...researchLinks(r).map(x => link(...x))), row(again)] };
 }
 const soldMessage = () => { const f = findings(); return { files: soldCards(f), color: BLUE, alt: `${f.coins.filter(c => c.up >= 20).length} of ${f.coins.length} coins went up 20% or more after being sold.`, components: [row(button('Refresh', 'sold'))] }; };
