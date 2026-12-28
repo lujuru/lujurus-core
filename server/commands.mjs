@@ -8,7 +8,7 @@
 // Commands only read: nothing here can buy, sell or change a setting.
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { db, kv, settings, LANES, exitRules, pairs, CHAINS, OLD_MAX_DAYS, etStamp } from './desk.mjs';
+import { db, kv, settings, LANES, pairs, CHAINS, OLD_MAX_DAYS, etStamp } from './desk.mjs';
 import { positionCard, coinLabel, sheet, colors as C, sinceText, signed, pct, short, money } from './cards.mjs';
 import { positionOut, DESK_BOTS } from './bridge.mjs';
 import { bot, cards } from './bots.mjs';
@@ -59,7 +59,7 @@ export function positionsMessage(id = null) {
   rows.push(row(...(p.decision_id ? [button('Why it bought', 'why:' + p.id, 1)] : []), copyButton(p.token), button('Refresh', 'pos:' + p.id), dex(p)));
   const all = open.length > 1 ? sheet({ kicker: 'Paper desk', title: `${open.length} open positions`, side: signed(open.reduce((n, x) => n + x.pnl, 0)), sideColor: tone(open.reduce((n, x) => n + x.pnl, 0)), foot: 'Simulated paper trades', blocks: [
     { rows: list.map(x => [`${coinLabel(x)} · ${laneName(x.lane)}`, profit(x), tone(x.pnl)]) }, open.length > list.length && { text: `and ${open.length - list.length} more in the menu${open.length > MENU ? ' and on the site' : ''}`, font: 'sans16' }] }) : [];
-  return { files: [positionCard(p, exitRules(p.lane, settings())), ...all], color: p.pnl >= 0 ? GREEN : RED, alt: `${p.symbol}, ${laneName(p.lane)} lane: ${profit(p)}. ${open.length} open.`, components: rows };
+  return { files: [positionCard(p), ...all], color: p.pnl >= 0 ? GREEN : RED, alt: `${p.symbol}, ${laneName(p.lane)} lane: ${profit(p)}. ${open.length} open.`, components: rows };
 }
 
 export function whyMessage(posId) {

@@ -164,77 +164,46 @@ function frame(w, h, lane, at, label) {
   return c;
 }
 function footer(c, text) { const L = c.w < 900 ? IN : 44; c.text('mono11', text.toUpperCase(), L, c.h - 52, C.ink3, { spacing: 1, max: c.w - L * 2 }); }
-const stats = (c, y, list) => list.forEach(([l, v, k], i) => { const x = IN + (i % 3) * (IW / 3), top = y + Math.floor(i / 3) * 62; c.text('mono13', l.toUpperCase(), x, top, C.ink3, { spacing: 1.2 }); c.text('bold22', v, x, top + 21, k || C.ink, { max: (i === list.length - 1 && i % 3 === 0 ? IW : IW / 3) - 10 }); });
-// Stop · entry · target rail, like the Positions tab.
-function rail(c, x, y, w, { stopPct, tpPct, nowPct }) {
-  const lo = -stopPct * 1.25, hi = tpPct * 1.25, at = v => x + clamp((v - lo) / (hi - lo), 0, 1) * w;
-  c.rect(x, y, at(0) - x, 6, 3, '#f3c9cf'); c.rect(at(0), y, x + w - at(0), 6, 3, '#c5e9db');
-  c.rect(at(-stopPct) - 1, y - 7, 2, 20, 1, C.down); c.rect(at(0) - 1, y - 7, 2, 20, 1, C.ink3); c.rect(at(tpPct) - 1, y - 7, 2, 20, 1, C.up);
-  if (nowPct != null) { c.circle(at(nowPct), y + 3, 10, '#ffffff'); c.circle(at(nowPct), y + 3, 7.5, nowPct >= 0 ? C.up : C.down); }
-  c.text('mono13', 'STOP ' + pct(-stopPct, 0), at(-stopPct), y + 22, C.down, { align: 'center' });
-  c.text('mono13', 'ENTRY', at(0), y + 22, C.ink3, { spacing: 1, align: 'center' });
-  c.text('mono13', 'TARGET ' + pct(tpPct, 0), at(tpPct), y + 22, C.up, { align: 'center' });
-}
 
 /* ---------- the cards ---------- */
-// The holding block, laid out like John's Fomo app: value and profit on top, coins and percent under them, then entry and invested.
+// Coin cards copy the holding card in John's Fomo app (his screenshot, Dec 28): dark, short, and only these numbers.
+// Value and profit on top, coins and percent under them, a dashed line, then average entry and invested.
+// Around it one small line on top (paper, lane, what happened, time) and one below (held, stop or reason). Nothing else goes on it.
+const D = { bg: '#050507', card: '#19191e', line: '#303037', ink: '#ffffff', soft: '#8e8e96', dash: '#3a3a42', up: '#35d07f', down: '#f4683c' };
 export const coins = n => n == null || !isFinite(n) ? '--' : n >= 1e9 ? +(n / 1e9).toPrecision(4) + 'B' : n >= 1e6 ? +(n / 1e6).toPrecision(4) + 'M' : n >= 1e3 ? +(n / 1e3).toPrecision(4) + 'K' : String(+n.toPrecision(4));
-function holding(c, y, { value, pnl, percent, amount, label, entryCap, entryPrice, invested }) {
-  const R = c.w - IN, col = pnl > 0.004 ? C.up : pnl < -0.004 ? C.down : C.ink2, big = signed(pnl), bw = c.measure('bold44', big), pt = percent == null || !isFinite(percent) ? '--' : Math.abs(percent).toFixed(2) + '%', pw = c.measure('sans20', pt);
-  c.text('bold44', money(value), IN, y, C.ink, { max: IW - bw - 16 }); c.text('bold44', big, R, y, col, { align: 'right' });
-  c.text('sans20', `${coins(amount)} ${label}`, IN, y + 56, C.ink2, { max: IW - pw - 50 }); c.text('sans20', pt, R, y + 56, C.ink2, { align: 'right' });
-  const tx = R - pw - 20, ty = y + 64, up = percent >= 0;   // the small triangle, drawn row by row
-  for (let k = 0; k < 9; k++) { const w = 1 + (up ? k : 8 - k) * 1.5; c.rect(tx + 6 - w / 2, ty + k, w, 1.2, 0, col); }
-  for (let x = IN; x < R; x += 10) c.rect(x, y + 98, 4, 1.5, 0, C.line);
-  const e = entryCap ? short(entryCap) + ' MC' : price(entryPrice), l = c.text('sans16', 'Avg. entry', IN, y + 118, C.ink3), inv = money(invested), iw = c.text('bold22', inv, R, y + 113, C.ink, { align: 'right' }) ?? c.measure('bold22', inv);
-  c.text('bold22', e, IN + (l || c.measure('sans16', 'Avg. entry')) + 14, y + 113, C.ink); c.text('sans16', 'Invested', R - c.measure('bold22', inv) - 14, y + 118, C.ink3, { align: 'right' });
-}
 const price = n => n == null || !isFinite(n) ? '--' : n >= 1 ? '$' + n.toFixed(4) : '$' + n.toPrecision(4);
-const MOOD = { strong: 'Strong, worth holding', normal: 'Normal, your exit settings apply', weak: 'Weak, sold if it keeps losing' };
-
-// side: buy | partial | sell. p: position row, extra: { fill, quote, qty, usd, pnl, reason, setup, score, s(settings) }
-export function tradeCard(side, p, e) {
-  const W = SW, H = side === 'buy' ? 518 : 580, c = frame(W, H, p.lane, e.at || Date.now(), null), label = coinLabel(p), at = e.at || Date.now();
-  const cost = p.cost_usd, amount = side === 'buy' ? e.qty ?? p.qty : side === 'partial' ? (p.qty || 0) - (e.qty || 0) : p.qty;
-  const value = side === 'buy' ? (amount && e.quote ? amount * e.quote : e.usd ?? cost) : side === 'partial' ? amount * (e.fill || 0) : p.proceeds_usd;
-  const pnl = side === 'sell' ? e.pnl ?? value - cost : side === 'partial' ? value + (e.usd || 0) - cost : value - cost, percent = cost ? pnl / cost * 100 : null;
-  const word = side === 'buy' ? 'BOUGHT' : side === 'partial' ? 'TOOK PROFIT' : 'SOLD', wc = side === 'buy' ? C.amb : pnl >= 0 ? C.up : C.down, tw = c.measure('mono13', word, 2) + 24;
-  c.rect(IN, 88, tw, 28, 8, side === 'buy' ? C.ambSoft : pnl >= 0 ? C.upSoft : C.downSoft); c.text('mono13', word, IN + 12, 94, wc, { spacing: 2 });
-  c.text('bold22', label, IN + tw + 14, 88, C.ink, { max: IW - tw - 14 });
-  holding(c, 134, { value, pnl, percent, amount, label, entryCap: p.entry_mcap, entryPrice: p.entry_price, invested: cost });
-  const held = ['Held', dur(at - p.opened_at)], exit = ['Why', e.reasonText || '--'];
-  stats(c, 298, side === 'buy' ? [['Liquidity', short(p.entry_liq)], ['Score', e.score != null ? String(Math.round(e.score)) : '--'], ['Setup', e.setup || '--']]
-    : side === 'partial' ? [['Cashed out', money(e.usd), C.up], ['Sold', Math.round(e.fraction * 100) + '% of it'], held, exit] : [['Got back', money(p.proceeds_usd)], held, ['Peak', p.peak_price ? pct((p.peak_price / p.entry_price - 1) * 100) : '--', C.up], exit]);
-  rail(c, IN + 22, H - 124, IW - 44, { stopPct: e.s.stopLossPct, tpPct: e.s.tp1Pct, nowPct: side === 'partial' ? (e.fill / p.entry_price - 1) * 100 : side === 'sell' ? percent : 0 });
-  footer(c, side === 'partial' ? 'Paper trade · still holding the rest' : 'Paper trade · fees and slippage included');
+function coinCard({ lane, at, word, value, pnl, percent, amount, label, entryCap, entryPrice, invested, note }) {
+  const c = new Card(SW, 318), L = 44, R = SW - L, W = R - L, col = pnl > 0.004 ? D.up : pnl < -0.004 ? D.down : D.soft;
+  c.gradient(D.bg, D.bg); c.rect(14, 14, SW - 28, 290, 26, D.card, { border: D.line });
+  c.text('mono13', ['PAPER', (LANE[lane] || lane || '').toUpperCase(), word].filter(Boolean).join(' · '), L, 38, D.soft, { spacing: 1 });
+  c.text('mono13', stamp(at), R, 38, D.soft, { align: 'right' });
+  const big = signed(pnl), bw = c.measure('bold44', big), pt = percent == null || !isFinite(percent) ? '--' : Math.abs(percent).toFixed(2) + '%', pw = c.measure('sans20', pt);
+  c.text('bold44', money(value), L, 72, D.ink, { max: W - bw - 16 }); c.text('bold44', big, R, 72, col, { align: 'right' });
+  c.text('sans20', `${coins(amount)} ${label}`, L, 130, D.soft, { max: W - pw - 50 }); c.text('sans20', pt, R, 130, D.soft, { align: 'right' });
+  const tx = R - pw - 22, up = percent >= 0;   // the small triangle, one half-pixel row at a time
+  if (pt !== '--') for (let k = 0; k < 20; k++) { const w = 13 * (up ? k + 1 : 20 - k) / 20; c.rect(tx + 6.5 - w / 2, 137 + k / 2, w, 0.5, 0, col); }
+  for (let x = L; x < R - 3; x += 9) c.rect(x, 175, 4, 1.5, 0, D.dash);
+  const inv = money(invested), ew = c.measure('sans20', 'Avg. entry'), iw = c.measure('bold22', inv);
+  c.text('sans20', 'Avg. entry', L, 200, D.soft); c.text('bold22', entryCap ? short(entryCap) + ' MC' : price(entryPrice), L + ew + 14, 199, D.ink, { max: W - ew - iw - 130 });
+  c.text('bold22', inv, R, 199, D.ink, { align: 'right' }); c.text('sans20', 'Invested', R - iw - 14, 200, D.soft, { align: 'right' });
+  if (note) c.text('sans16', note, L, 256, D.soft, { max: W });
   return c.png();
 }
+const stopText = p => p.stop_price ? `${p.tp1_done ? 'Trailing stop' : 'Stop'} ${price(p.stop_price)}` : null;
 
-// One position. p: positionOut() row, s: the lane's exit rules.
-export function positionCard(p, s, now = Date.now()) {
-  const W = SW, open = p.status === 'open', H = open && p.mood && p.tp1_done ? 654 : 610, c = frame(W, H, p.lane, now, open ? null : 'Closed'), label = coinLabel(p);
-  const w = c.text('bold22', label, IN, 88, C.ink, { max: IW });
-  if (p.name && p.name.toLowerCase() !== label.toLowerCase() && w < IW * 0.6) c.text('sans16', p.name, IN + w + 12, 93, C.ink3, { max: IW - w - 12 });
-  holding(c, 134, { value: open ? p.value : p.proceeds_usd, pnl: p.pnl, percent: p.pnlPct, amount: open ? p.remaining : p.qty, label, entryCap: p.entry_mcap, entryPrice: p.entry_price, invested: p.cost_usd });
-  // stop, entry and target on the same scale as HQ
-  const x = IN, y = 306, rw = IW, target = p.entry_price * (1 + s.tp1Pct / 100);
-  const lo = Math.min(p.stop_price ?? Infinity, p.entry_price * (1 - s.stopLossPct / 100)), hi = target * (p.tp1_done ? 1.6 : 1);
-  const at = v => x + clamp((v - lo) / (hi - lo), 0, 1) * rw, e = at(p.entry_price);
-  c.rect(x, y, e - x, 6, 3, '#f3c9cf'); c.rect(e, y, x + rw - e, 6, 3, '#c5e9db');
-  c.rect(at(p.stop_price) - 1, y - 8, 2, 22, 1, C.down); c.rect(e - 1, y - 8, 2, 22, 1, C.ink3);
-  if (!p.tp1_done) c.rect(at(target) - 1, y - 8, 2, 22, 1, C.up);
-  const dot = clamp(at(p.last_price || p.entry_price), x + 9, x + rw - 9); c.circle(dot, y + 3, 11, '#ffffff'); c.circle(dot, y + 3, 8, C.ink);
-  c.text('mono13', 'stop ' + price(p.stop_price), x, y + 24, C.ink2); c.text('mono13', 'entry ' + price(p.entry_price), W / 2, y + 24, C.ink2, { align: 'center' });
-  c.text('mono13', p.tp1_done ? 'trailing' : 'target ' + price(target), W - IN, y + 24, C.ink2, { align: 'right' });
-  const peak = (p.peak_price / p.entry_price - 1) * 100;
-  stats(c, 366, [[open ? 'Cap now' : 'Last cap', short(p.last_mcap)], ['Held', dur((p.closed_at || now) - p.opened_at)], ['Peak', pct(peak), C.up],
-    ['Liquidity', short(p.last_liq)], ['Setup', p.setup || '--'], ['Score', String(p.score ?? '--')]]);
-  const out = p.tp1_done && p.proceeds_usd > 0 ? `${money(p.proceeds_usd)} already cashed out and counted in the profit.` : null;
-  const lines = open ? [p.mood && `${MOOD[p.mood]}: ${p.health_why || ''}.`, out] : ['Sold: ' + (p.exitText || 'closed') + '.'];
-  lines.filter(Boolean).forEach((t, i) => wrap('sans16', t, IW, 2).forEach((l, k) => c.text('sans16', l, IN, 502 + i * 46 + k * 22, C.ink2)));
-  const age = p.last_seen ? Math.max(0, Math.round((now - p.last_seen) / 1000)) : null;
-  footer(c, 'Paper trade · ' + (!open ? 'final result' : age == null ? 'no price yet, showing entry' : 'price from ' + (age < 90 ? age + 's' : dur(age * 1000)) + ' ago'));
-  return c.png();
+// side: buy | partial | sell. p: position row, extra: { fill, quote, qty, usd, pnl, reasonText, fraction }
+export function tradeCard(side, p, e) {
+  const at = e.at || Date.now(), cost = p.cost_usd, amount = side === 'buy' ? e.qty ?? p.qty : side === 'partial' ? (p.qty || 0) - (e.qty || 0) : p.qty;
+  const value = side === 'buy' ? (amount && e.quote ? amount * e.quote : e.usd ?? cost) : side === 'partial' ? amount * (e.fill || 0) : p.proceeds_usd;
+  const pnl = side === 'sell' ? e.pnl ?? value - cost : side === 'partial' ? value + (e.usd || 0) - cost : value - cost, held = 'Held ' + dur(at - p.opened_at);
+  const note = side === 'buy' ? stopText(p) : side === 'partial' ? `Sold ${Math.round(e.fraction * 100)}% for ${money(e.usd)}, still holding the rest` : `${held} · Sold: ${e.reasonText || 'closed'}`;
+  return coinCard({ lane: p.lane, at, word: side === 'buy' ? 'BOUGHT' : side === 'partial' ? 'TOOK PROFIT' : 'SOLD', value, pnl, percent: cost ? pnl / cost * 100 : null, amount, label: coinLabel(p), entryCap: p.entry_mcap, entryPrice: p.entry_price, invested: cost, note });
+}
+// One position. p: positionOut() row.
+export function positionCard(p, now = Date.now()) {
+  const open = p.status === 'open', held = 'Held ' + dur((p.closed_at || now) - p.opened_at), old = open && p.last_seen && now - p.last_seen > 5 * 60e3;
+  const note = !open ? `${held} · Sold: ${p.exitText || 'closed'}` : [held, stopText(p), !p.last_seen ? 'No price yet, showing entry' : old ? `Price from ${dur(now - p.last_seen)} ago` : p.mood && p.mood[0].toUpperCase() + p.mood.slice(1), p.tp1_done && p.proceeds_usd > 0 && `${money(p.proceeds_usd)} cashed out`].filter(Boolean).join(' · ');
+  return coinCard({ lane: p.lane, at: now, word: open ? null : 'SOLD', value: open ? p.value : p.proceeds_usd, pnl: p.pnl, percent: p.pnlPct, amount: open ? p.remaining : p.qty, label: coinLabel(p), entryCap: p.entry_mcap, entryPrice: p.entry_price, invested: p.cost_usd, note });
 }
 
 // lanes: [{ id, name, equity, start, today, trades, winRate, open }], series: [[t, equity]] for Main, totals
