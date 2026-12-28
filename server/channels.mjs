@@ -10,6 +10,7 @@ const TEXT = 0, CATEGORY = 4, NEWS = 5;
 export const JOBS = [
   { id: '2026-12-28-tradebot', category: 'TradeBot', move: ['hq'], create: [] },
   { id: '2026-12-28-wins', category: 'TradeBot', move: [], create: ['wins'] },   // alerts.mjs posts winning trades here
+  { id: '2026-12-28-commands', category: 'TradeBot', move: [], create: ['bot-commands'] },   // a place to use the slash commands
 ];
 
 const same = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();

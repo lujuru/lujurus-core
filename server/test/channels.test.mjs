@@ -51,6 +51,7 @@ test('makes the wins channel in the same category, visible to the same people', 
   assert.equal(ch.filter(c => c.type === 4).length, 2); assert.equal(wins.length, 1);
   assert.equal(wins[0].parent_id, '101'); assert.deepEqual(wins[0].permission_overwrites, who);
   assert.equal(channelId(s.kv, 'wins'), wins[0].id);
+  assert.deepEqual(ch.filter(c => c.parent_id === '101').map(c => c.name), ['hq-chat', 'wins', 'bot-commands']);
 });
 test('finds the server owner to ping', async () => {
   const { ownerId } = await import('../channels.mjs');
