@@ -4,6 +4,7 @@
 //   same coin straight away), a daily loss limit that stops new buys for the rest of the day, and enough cash.
 //   Size: your position % of the lane's equity, capped at your maximum dollars per position.
 import { sizeFor } from './sizing.mjs';
+import { conviction, MOST } from './conviction.mjs';
 import { bot, post } from './bots.mjs';
 import { db, kv, settings, running, log, lane, LANES, etDayStart, exitRules, NOT_OLD } from './desk.mjs';
 
@@ -52,16 +53,22 @@ export function check(laneId, d, s, filling = false) {
     if (kv.get(k) !== today()) { kv.set(k, today()); log('risk', 'limit', `${LANES[laneId].name} lane hit its ${s.dailyLossPct}% daily loss limit. No new buys until midnight Eastern.`); }
     return [false, 'daily loss limit reached'];
   }
-  const [size, sizing] = sizeFor(laneId, d, s, L.equity, L.cash - pending.usd, d.liq ?? 0);
+  let [size, sizing] = sizeFor(laneId, d, s, L.equity, L.cash - pending.usd, d.liq ?? 0);
   if (!Number.isFinite(size)) return [false, 'invalid size'];
   if (size < 1) return [false, 'position would be under $1'];
+  // A conviction coin gets more, unless this lane's own results just made the normal size smaller.
+  if (d.big > size && laneId !== 'random' && size >= Math.min(L.equity * s.positionPct / 100, s.maxPositionUsd) * 0.9) {
+    const more = Math.floor(Math.min(d.big, MOST, L.equity * 0.25, L.cash - pending.usd, (d.liq ?? 0) * 0.01) * 100) / 100;
+    if (more > size) { size = more; sizing = `conviction buy, normally ${sizing}`; }
+  }
   if (L.cash - pending.usd < size) return [false, `only $${(L.cash - pending.usd).toFixed(2)} unreserved cash left`];
   return [true, '', size, sizing];
 }
 
 function order(laneId, d, size, reason) {
-  db.prepare(`INSERT INTO orders (at, lane, side, decision_id, chain, token, pair, symbol, name, usd, reason) VALUES (?, ?, 'buy', ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(Date.now(), laneId, d.id, d.chain, d.token, d.pair, d.symbol, d.name, size, reason);
+  const big = laneId !== 'random' && reason.includes('conviction buy');
+  db.prepare(`INSERT INTO orders (at, lane, side, decision_id, chain, token, pair, symbol, name, usd, reason, big, conviction) VALUES (?, ?, 'buy', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(Date.now(), laneId, d.id, d.chain, d.token, d.pair, d.symbol, d.name, size, reason, big ? d.big : null, big ? d.whyBig : null);
 }
 
 export async function round() {
@@ -77,6 +84,7 @@ export async function round() {
       let f;
       try { f = JSON.parse(d.features || '{}') || {}; }
       catch { log('risk', 'refused', 'Skipped malformed decision ' + d.id, d.id); kv.set('risk-last', d.id); continue; }
+      const c = conviction(d, f, s); d.big = c.usd; d.whyBig = c.why.join(', ');
       db.exec('BEGIN IMMEDIATE');
       try {
         const out = {};

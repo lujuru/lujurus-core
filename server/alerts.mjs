@@ -100,7 +100,7 @@ async function pump() {
 // Card for a buy / sell / partial event (ref = position id).
 export function eventFill(fills, side, at) {
   // Queued partial-sale cards may render after the final sale.
-  const match = [...fills].reverse().find(x => x.at <= at && x.side === (side === 'buy' ? 'buy' : 'sell'));
+  const match = [...fills].reverse().find(x => x.at <= at && x.side === (side === 'buy' || side === 'add' ? 'buy' : 'sell'));
   if (!match) throw new Error('No matching fill for this event');
   return match;
 }
@@ -108,15 +108,15 @@ export function tradeJob(kind, posId, at = Date.now()) {
   return async () => {
     const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
     if (!p) throw new Error('position ' + posId + ' is gone');
-    const side = kind === 'buy' ? 'buy' : kind === 'partial' ? 'partial' : 'sell';
+    const side = kind === 'buy' || kind === 'add' ? kind : kind === 'partial' ? 'partial' : 'sell';
     const fills = db.prepare('SELECT * FROM fills WHERE position_id = ? ORDER BY at, id').all(posId);
     const f = eventFill(fills, side, at);
     const d = p.decision_id ? db.prepare('SELECT setup, score FROM decisions WHERE id = ?').get(p.decision_id) : null;
     const pnl = side === 'sell' ? p.pnl_usd : null;
     const st = laneStats(p.lane), png = tradeCard(side, p, { at, logo: await coinLogo(p.chain, p.token), record: { wins: st.wins, trades: st.trades }, usd: f.usd || p.cost_usd, pnl, fill: f.fill_price, quote: f.quote_price, qty: f.qty, fraction: p.qty ? f.qty / p.qty : 0.5,
       reasonText: reasonText(f.reason || p.exit_reason || ''), setup: p.setup || d?.setup, score: p.score ?? d?.score, s: exitRules(p.lane, settings()) });
-    const col = side === 'buy' ? 0x075abe : side === 'partial' || pnl >= 0 ? 0x027756 : 0xbd3549;
-    const alt = `Paper trade, ${p.lane} lane. ${side === 'buy' ? 'Bought' : side === 'partial' ? 'Took profit on part of' : 'Sold'} ${coinName(p)}. Invested ${money(p.cost_usd)}.${side === 'sell' ? ` Result ${signed(pnl)}, ${reasonText(f.reason || p.exit_reason || '')}.` : ''}`;
+    const col = side === 'buy' || side === 'add' ? 0x075abe : side === 'partial' || pnl >= 0 ? 0x027756 : 0xbd3549;
+    const alt = `Paper trade, ${p.lane} lane. ${side === 'buy' ? (p.conviction ? 'Conviction buy:' : 'Bought') : side === 'add' ? `Added ${money(f.usd)} to` : side === 'partial' ? 'Took profit on part of' : 'Sold'} ${coinName(p)}. Invested ${money(p.cost_usd)}.${side === 'sell' ? ` Result ${signed(pnl)}, ${reasonText(f.reason || p.exit_reason || '')}.` : ''}`;
     return { msg: { ...coinBits(p.chain, p.token, col), alt, position: p.id }, png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
   };
 }
@@ -130,7 +130,7 @@ export function buyPing(posId, at, user = kv.get('ping-user', null)) {
   const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
   if (!pingable(p, at, user) || p.lane === 'random') return null;
   if (db.prepare("SELECT 1 FROM positions WHERE chain = ? AND token = ? AND lane != 'random' AND id < ? AND opened_at > ?").get(p.chain, p.token, p.id, p.opened_at - 30 * 60e3)) return null;
-  return { ping: user, content: `<@${user}> I bought ${coinName(p)}.` };
+  return { ping: user, content: `<@${user}> I bought ${coinName(p)}.${p.conviction ? ` Conviction buy: ${usd(p.first_usd)}.` : ''}` };
 }
 export function winPing(posId, at, user = kv.get('ping-user', null)) {
   const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
@@ -252,7 +252,7 @@ export function startAlerts() {
     const a = alertSettings(), report = tick++ % 10 === 0;
     if (!a.on || !token) { if (report) me.beat(!token ? 'No Discord token on the server' : 'Alerts are off'); return; }
     let last = kv.get('alert-last', 0);
-    const rows = db.prepare("SELECT * FROM events WHERE id > ? AND kind IN ('buy','sell','partial','signal') ORDER BY id LIMIT 20").all(last);
+    const rows = db.prepare("SELECT * FROM events WHERE id > ? AND kind IN ('buy','add','sell','partial','signal') ORDER BY id LIMIT 20").all(last);
     for (const e of rows) {
       if (queue.length >= capacity - 1) break; // A buy or a win needs two places. Keep the cursor before unscheduled alerts.
       last = e.id;
@@ -266,6 +266,7 @@ export function startAlerts() {
         const win = winJob(+e.ref, e.at);
         if (win) enqueue(win);
       }
+      else if (e.kind === 'add' && a.buys && e.ref) enqueue(tradeJob('add', +e.ref, e.at));
       else if (e.kind === 'partial' && a.partials && e.ref) enqueue(tradeJob('partial', +e.ref, e.at));
       else if (e.kind === 'signal' && a.signals && e.ref) enqueue(signalJob(+e.ref));
     }

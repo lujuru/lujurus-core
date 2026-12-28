@@ -252,15 +252,16 @@ const tint = n => n > 0.05 ? 'good' : n < -0.05 ? 'bad' : null;
 
 // side: buy | partial | sell. p: position row, e: { at, fill, quote, qty, usd, pnl, reasonText, fraction, logo, record }
 export function tradeCard(side, p, e) {
-  const at = e.at || Date.now(), cost = p.cost_usd, amount = side === 'buy' ? e.qty ?? p.qty : side === 'partial' ? (p.qty || 0) - (e.qty || 0) : p.qty;
-  const value = side === 'buy' ? (amount && e.quote ? amount * e.quote : e.usd ?? cost) : side === 'partial' ? amount * (e.fill || 0) : p.proceeds_usd;
+  const at = e.at || Date.now(), cost = p.cost_usd, amount = side === 'add' ? p.remaining : side === 'buy' ? e.qty ?? p.qty : side === 'partial' ? (p.qty || 0) - (e.qty || 0) : p.qty;
+  const value = side === 'buy' || side === 'add' ? (amount && e.quote ? amount * e.quote : e.usd ?? cost) : side === 'partial' ? amount * (e.fill || 0) : p.proceeds_usd;
   const pnl = side === 'sell' ? e.pnl ?? value - cost : side === 'partial' ? value + (e.usd || 0) - cost : value - cost, held = ['Held', dur(at - p.opened_at)], peak = best(p);
   const have = ['Coins', coins(amount)], stop = [p.tp1_done ? 'Trailing stop' : 'Stop', price(p.stop_price)], liq = ['Liquidity', short(side === 'buy' ? p.entry_liq : p.last_liq ?? p.entry_liq)], top = ['Highest', pct(peak), tint(peak)];
-  const facts = side === 'buy' ? [['Worth now', money(value)], have, stop, liq, ['Score', e.score != null ? Math.round(e.score) + ' of 100' : '--'], ['Setup', e.setup && e.setup !== 'none' ? e.setup : 'None']]
+  const facts = side === 'buy' ? [['Worth now', money(value)], have, stop, liq, p.conviction ? ['First buy', money(p.first_usd)] : ['Score', e.score != null ? Math.round(e.score) + ' of 100' : '--'], ['Setup', e.setup && e.setup !== 'none' ? e.setup : 'None']]
+    : side === 'add' ? [['Added', money(e.usd), 'good'], ['Buys', `${(p.adds || 0) + 1}`], held, ['Worth now', money(value)], stop, liq]
     : side === 'partial' ? [['Cashed out', money(e.usd), 'good'], ['Sold', Math.round(e.fraction * 100) + '% of it'], held, ['Still worth', money(value)], top, liq]
     : [['Got back', money(value)], held, ['Why', e.reasonText || 'closed'], have, top, liq];
-  return coinCard({ lane: p.lane, at, state: side === 'buy' ? 'Bought' : side === 'partial' ? 'Took profit' : 'Sold', pnl, percent: cost ? pnl / cost * 100 : null, label: coinLabel(p), invested: money(cost), entry: cap(p.entry_mcap, p.entry_price),
-    current: side === 'sell' ? ['Sold at', cap(p.last_mcap, e.fill)] : ['Current', side === 'buy' ? cap(p.last_mcap ?? p.entry_mcap, e.quote ?? p.entry_price) : cap(p.last_mcap, e.fill)], facts, extra: e });
+  return coinCard({ lane: p.lane, at, state: side === 'buy' ? (p.conviction ? 'Conviction buy' : 'Bought') : side === 'add' ? 'Added more' : side === 'partial' ? 'Took profit' : 'Sold', pnl, percent: cost ? pnl / cost * 100 : null, label: coinLabel(p), invested: money(cost), entry: cap(p.entry_mcap, p.entry_price),
+    current: side === 'sell' ? ['Sold at', cap(p.last_mcap, e.fill)] : ['Current', side === 'buy' || side === 'add' ? cap(p.last_mcap ?? p.entry_mcap, e.quote ?? p.entry_price) : cap(p.last_mcap, e.fill)], facts, extra: e });
 }
 // One position. p: positionOut() row. extra: { logo, record }
 export function positionCard(p, extra = {}, now = Date.now()) {

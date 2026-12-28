@@ -11,7 +11,7 @@ export function audit(days = 7) {
   const since = Date.now() - days * 864e5;
   const missed = db.prepare(`SELECT id, symbol, chain, token, verdict, score, peak_4h, at FROM decisions
     WHERE at >= ? AND ${REVIEWABLE} AND (label IS NULL OR label = 1) AND taken = 0 AND verdict IN ('WATCH','REJECT') AND peak_4h >= 1.5 ORDER BY peak_4h DESC LIMIT 8`).all(since);   // peak_4h is the best price / signal price
-  const buys = db.prepare(`SELECT p.id, p.symbol, p.lane, p.entry_price, COALESCE(f.quote_price,p.entry_price) quote, d.price dp FROM positions p JOIN decisions d ON d.id = p.decision_id LEFT JOIN fills f ON f.position_id=p.id AND f.side='buy' WHERE p.opened_at >= ? AND d.price > 0`).all(since);
+  const buys = db.prepare(`SELECT p.id, p.symbol, p.lane, p.entry_price, COALESCE(f.quote_price,p.entry_price) quote, d.price dp FROM positions p JOIN decisions d ON d.id = p.decision_id LEFT JOIN fills f ON f.position_id=p.id AND f.side='buy' WHERE COALESCE(p.adds,0) = 0 AND p.opened_at >= ? AND d.price > 0`).all(since);
   const late = buys.map(b => ({ ...b, gap: (b.quote / b.dp - 1) * 100 })).filter(b => b.gap > 3).sort((a, b) => b.gap - a.gap);
   const avgGap = buys.length ? buys.reduce((a, b) => a + (b.entry_price / b.dp - 1) * 100, 0) / buys.length : null;
   const ord = db.prepare(`SELECT status, COUNT(*) n FROM orders WHERE at >= ? GROUP BY status`).all(since);

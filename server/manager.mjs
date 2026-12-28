@@ -11,6 +11,7 @@
 // at the last known price. Also saves each lane's equity every 5 minutes for the charts.
 import { bot } from './bots.mjs';
 import { holdPoints } from './study.mjs';
+import { addMore } from './conviction.mjs';
 import { health, smooth, mood, fromTrades, STRONG, EVERY } from './hold.mjs';
 import { db, settings, pairs, matchesPool, kv, lane, LANES, exitRules } from './desk.mjs';
 
@@ -77,6 +78,11 @@ export async function round() {
         const x = decide(p, price, liq, exitRules(p.lane, s), now, me.paused), mcap = d.marketCap || d.fdv || null;
         db.prepare('UPDATE positions SET last_price = ?, last_liq = ?, last_mcap = ?, last_seen = ?, peak_price = ?, stop_price = ? WHERE id = ?').run(price, liq ?? p.last_liq, mcap, now, x.peak, x.stop, p.id);
         if (x.reason) exit(p, x.reason, x.fraction);
+        else if (!me.paused) {
+          const [more, why] = addMore({ ...p, stop_price: x.stop }, price, liq, d, s, now);
+          if (more) db.prepare(`INSERT INTO orders (at, lane, side, decision_id, position_id, chain, token, pair, symbol, name, usd, reason) VALUES (?, ?, 'buy', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            .run(now, p.lane, p.decision_id, p.id, p.chain, p.token, p.pair, p.symbol, p.name, more, why);
+        }
       }
     }
     if (now - kv.get('equity-at', 0) >= SNAP) {

@@ -24,11 +24,13 @@ export const DEFAULTS = {
   maxRunPct: 140,            // how far above its 60-minute low a coin may already be
   stopLossPct: 15, tp1Pct: 35, tp1SellPct: 50, trailPct: 20, timeStopMin: 2880, maxHoldHours: 336,
   adaptiveSizing: true, minScore: 62, requireChart: true, requireSafety: true, cooldownHours: 12, dailyLossPct: 12,
+  convictionUsd: 100, addUsd: 30, addStepPct: 15, maxAdds: 3,   // conviction.mjs
   feePct: 1, slipPct: 0.5, learning: true, benchLosers: true,
   lanes: { main: true, runner: true, revival: true, early: true, momentum: true, random: true },
 };
 // What each setting may be. Anything else sent to the desk is ignored.
 const RULES = {
+  convictionUsd: [0, 250], addUsd: [0, 100], addStepPct: [5, 100], maxAdds: [0, 5],
   startBalance: [100, 1e6], positionPct: [0.5, 25], maxPositionUsd: [1, 250], maxOpen: [1, 20],
   minLiquidity: [1000, 1e7], minMcap: [1000, 1e9], maxMcap: [1e4, 1e11], minAgeMin: [0, 1440], maxAgeHours: [1, 24 * 90],
   maxRunPct: [10, 2000], stopLossPct: [3, 60], tp1Pct: [5, 500], tp1SellPct: [10, 100], trailPct: [3, 60],
@@ -96,6 +98,8 @@ export function openDesk(dataDir) {
     CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, bot TEXT, kind TEXT, text TEXT, ref TEXT);`);
   try { db.exec('ALTER TABLE decisions ADD COLUMN lanes TEXT'); } catch { /* already there */ }
   for (const c of ['health REAL', 'health_at INTEGER', 'mood TEXT', 'health_why TEXT']) try { db.exec('ALTER TABLE positions ADD COLUMN ' + c); } catch { /* already there */ }
+  for (const c of ['conviction TEXT', 'first_usd REAL', 'adds INTEGER DEFAULT 0']) try { db.exec('ALTER TABLE positions ADD COLUMN ' + c); } catch { /* already there */ }
+  for (const c of ['big REAL', 'conviction TEXT']) try { db.exec('ALTER TABLE orders ADD COLUMN ' + c); } catch { /* already there */ }
   // Dec 28: John wants coins held for days or weeks. Saved settings still at the old defaults move to the new ones, once.
   if (!kv.get('longer-holds', false)) {
     const s = kv.get('settings', null), old = { maxHoldHours: 24, timeStopMin: 60, maxOpen: 5 };

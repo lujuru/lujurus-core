@@ -4,7 +4,8 @@
 // Paper only: it records numbers in the desk database. There is no wallet or real order code.
 import { bot, post } from './bots.mjs';
 import { check } from './risk.mjs';
-import { db, settings, running, log, pairs, matchesPool, version, fillBuy, fillSell, usd } from './desk.mjs';
+import { addStop, MOST } from './conviction.mjs';
+import { db, settings, running, log, lane, pairs, matchesPool, version, fillBuy, fillSell, usd } from './desk.mjs';
 
 const ROUND = 5e3;
 let me = null, busy = false;
@@ -55,6 +56,7 @@ export function settle(o, price, liq) {
 }
 
 function buy(o, price, liq, s) {
+  if (o.position_id) return add(o, price, liq, s);
   if (!running() || me?.paused) return false;
   if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(liq) || liq < 0) {
     db.prepare('UPDATE orders SET tries = tries + 1 WHERE id = ?').run(o.id);
@@ -76,9 +78,9 @@ function buy(o, price, liq, s) {
   const dec = o.decision_id ? db.prepare('SELECT mcap, setup, score, version FROM decisions WHERE id = ?').get(o.decision_id) : null;
   const mcap = dec && dec.mcap && dec.mcap > 0 ? dec.mcap : null;
   const r = db.prepare(`INSERT INTO positions (lane, chain, token, pair, symbol, name, opened_at, entry_price, entry_mcap, entry_liq, size_usd, qty, remaining, cost_usd,
-    peak_price, stop_price, last_price, last_liq, last_seen, decision_id, version, setup, score) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    peak_price, stop_price, last_price, last_liq, last_seen, decision_id, version, setup, score, first_usd, conviction) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(o.lane, o.chain, o.token, o.pair, o.symbol, o.name, Date.now(), f.fill, mcap, liq, o.usd, f.qty, f.qty, o.usd, price, stop, price, liq, Date.now(),
-      o.decision_id, dec ? dec.version : null, dec ? dec.setup : null, dec ? dec.score : null);
+      o.decision_id, dec ? dec.version : null, dec ? dec.setup : null, dec ? dec.score : null, o.usd, o.conviction || null);
   const pid = Number(r.lastInsertRowid);
   db.prepare("INSERT INTO fills (position_id, at, side, quote_price, fill_price, qty, usd, fee_usd, impact_pct, reason) VALUES (?, ?, 'buy', ?, ?, ?, ?, ?, ?, ?)")
     .run(pid, Date.now(), price, f.fill, f.qty, o.usd, f.fee, f.impact * 100, o.reason);
@@ -87,6 +89,30 @@ function buy(o, price, liq, s) {
   const text = `${o.lane} lane bought ${usd(o.usd)} of ${o.symbol} at ${price.toPrecision(4)} (fill ${f.fill.toPrecision(4)}, fee ${usd(f.fee)}, impact ${(f.impact * 100).toFixed(2)}%).`;
   log('executor', 'buy', text, pid);
   post('executor', 'trade', { side: 'buy', lane: o.lane, symbol: o.symbol, chain: o.chain, token: o.token, usd: o.usd, price, position: pid, reason: o.reason });
+  return true;
+}
+
+// More money into a coin that keeps going up: one position, a new average entry, and a higher stop.
+function add(o, price, liq, s) {
+  if (!running() || me?.paused) return false;
+  const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(o.position_id);
+  if (!p || p.status !== 'open' || p.tp1_done) { giveUp(o, 'position closed or already taking profit'); return false; }
+  if (Date.now() - o.at > 3 * 60e3) { giveUp(o, 'too old: the price moved on'); return false; }
+  if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(liq)) return false;
+  const last = db.prepare("SELECT quote_price FROM fills WHERE position_id = ? AND side = 'buy' ORDER BY id DESC LIMIT 1").get(p.id);
+  if (liq < s.minLiquidity || (p.entry_liq && liq < p.entry_liq * 0.9)) { giveUp(o, 'the pool shrank'); return false; }
+  if (!last || price < last.quote_price * (1 + s.addStepPct / 200)) { giveUp(o, 'the price fell back'); return false; }
+  const L = lane(p.lane, s), money = Math.min(o.usd, L.cash, MOST - p.cost_usd);
+  if (money < 1) { giveUp(o, 'no cash left'); return false; }
+  const f = fillBuy(money, price, liq, s), qty = p.remaining + f.qty, avg = (p.remaining * p.entry_price + f.qty * f.fill) / qty, total = p.cost_usd + money;
+  const stop = addStop(p, avg, total, s);
+  if (stop >= price * 0.97) { giveUp(o, 'the stop would sit too close to the price'); return false; }
+  db.prepare('UPDATE positions SET entry_price = ?, entry_mcap = CASE WHEN entry_mcap > 0 THEN entry_mcap * ? ELSE entry_mcap END, qty = qty + ?, remaining = ?, cost_usd = ?, size_usd = ?, stop_price = ?, adds = COALESCE(adds, 0) + 1, last_price = ?, last_seen = ? WHERE id = ?')
+    .run(avg, avg / p.entry_price, f.qty, qty, total, total, stop, price, Date.now(), p.id);
+  db.prepare("INSERT INTO fills (position_id, at, side, quote_price, fill_price, qty, usd, fee_usd, impact_pct, reason) VALUES (?, ?, 'buy', ?, ?, ?, ?, ?, ?, ?)").run(p.id, Date.now(), price, f.fill, f.qty, money, f.fee, f.impact * 100, o.reason);
+  db.prepare("UPDATE orders SET status = 'filled', usd = ?, done_at = ? WHERE id = ?").run(money, Date.now(), o.id);
+  log('executor', 'add', `${p.lane} lane added ${usd(money)} to ${p.symbol}: ${o.reason}. ${usd(total)} in now, stop raised.`, p.id);
+  post('executor', 'trade', { side: 'add', lane: p.lane, symbol: p.symbol, chain: p.chain, token: p.token, usd: money, price, position: p.id, reason: o.reason });
   return true;
 }
 
