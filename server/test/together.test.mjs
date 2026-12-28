@@ -46,11 +46,11 @@ test('each coin reaches the right lanes, and no others', async () => {
 test('Discord, HQ and the commands agree about it', async () => {
   const [, hq] = await traderApi('GET', '/api/trader/positions', new URLSearchParams('status=open'));
   const sky = hq.positions.find(p => p.symbol === 'SKY'); assert.deepEqual(sky.rules, { stopLossPct: 15, tp1Pct: 100 });
-  const m = c.positionsMessage(sky.id); assert.ok(m.png && m.embeds[0].description.includes('SKY') && m.embeds[0].description.includes('Revival'));
-  assert.match(JSON.stringify(c.whyMessage(sky.id)), /older coin waking up/);
-  assert.match((await c.coinMessage(coins.SKY.t)).embeds[0].title, /SKY/);
-  assert.match((await c.coinMessage(coins.OLD.t)).embeds[0].description, /not waking up/);
-  assert.equal((await c.botsMessage()).embeds[0].fields.length, 9);
+  const m = c.positionsMessage(sky.id); assert.ok(m.files.length && /SKY, Revival lane/.test(m.alt));
+  assert.match(c.whyMessage(sky.id).alt, /older coin waking up/);
+  assert.match((await c.coinMessage(coins.SKY.t)).alt, /^SKY/);
+  assert.match((await c.coinMessage(coins.OLD.t)).alt, /not waking up/);
+  assert.equal((await c.botsMessage()).components[0].components[0].options.length, 10);
   const [, o] = await traderApi('GET', '/api/trader', new URLSearchParams()); assert.deepEqual(o.lanes.map(l => l.id), ['main', 'runner', 'revival', 'early', 'momentum', 'random']);
   assert.ok((await alerts.tradeJob('buy', sky.id)()).png.length > 1000);
 });

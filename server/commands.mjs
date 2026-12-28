@@ -1,59 +1,70 @@
-// Slash commands: John asks in Discord, the desk answers with the same numbers as HQ's Trade bot page.
-//   /coin        what the bot decided about any coin, from its address, and why
+// Slash commands, answered with picture cards in HQ's look that everyone in the server can see.
+//   /research    any coin: score, rug check, holders, volume (lookup.mjs). Anyone may use it. Nothing to do with the trade bot.
+//   /positions   open paper positions, one card at a time, with a menu to switch and a "Why it bought" button
+//   /coin        what the trade bot decided about a coin, and why
 //   /bots        what each trade bot is doing right now, and any trouble
-//   /positions   every open paper position, one card at a time, with a menu to switch and a "Why it bought" button
-// Discord calls POST /discord/interactions on this server. Every call must carry Discord's signature, and only the
-// server's owner gets an answer. Commands only read: nothing here can buy, sell or change a setting.
+//   /sold        what coins did after the desk sold them (aftermath.mjs)
+// Discord calls POST /discord/interactions on this server, and every call must carry Discord's signature.
+// Commands only read: nothing here can buy, sell or change a setting.
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { db, kv, settings, LANES, exitRules, pairs, CHAINS, OLD_MAX_DAYS } from './desk.mjs';
-import { positionCard, signed, pct, short, money } from './cards.mjs';
+import { db, kv, settings, LANES, exitRules, pairs, CHAINS, OLD_MAX_DAYS, etStamp } from './desk.mjs';
+import { positionCard, coinLabel, sheet, colors as C, sinceText, signed, pct, short, money } from './cards.mjs';
 import { positionOut, DESK_BOTS } from './bridge.mjs';
 import { cards } from './bots.mjs';
-import { alertSettings, notify } from './alerts.mjs';
+import { alertSettings, notify, copyButton } from './alerts.mjs';
+import { look, researchCards, researchLinks, netName, NETWORKS, PAGES } from './lookup.mjs';
+import { normalize } from './token-check.mjs';
+import { findings, soldCards } from './aftermath.mjs';
 import { caller } from './channels.mjs';
 
 const API = 'https://discord.com/api/v10', PATH = '/discord/interactions';
 const OWNER = { type: 1, default_member_permissions: '0', contexts: [0] };
+const ADDRESS = { type: 3, name: 'address', description: 'The coin\'s contract address', required: true, min_length: 20, max_length: 60 };
 export const COMMANDS = [
-  { ...OWNER, name: 'positions', description: 'Your open paper positions, live from the trade bot' },
+  { ...OWNER, name: 'positions', description: 'Open paper positions, live from the trade bot' },
   { ...OWNER, name: 'bots', description: 'What the Scanner, Analyst, Risk and the other bots are doing right now' },
-  { ...OWNER, name: 'coin', description: 'What the bot decided about a coin, and why', options: [{ type: 3, name: 'address', description: 'The coin\'s contract address', required: true, min_length: 20, max_length: 60 }] },
+  { ...OWNER, name: 'coin', description: 'What the trade bot decided about a coin, and why', options: [ADDRESS] },
+  { ...OWNER, name: 'sold', description: 'What coins did after the trade bot sold them' },
+  { type: 1, contexts: [0], default_member_permissions: null, name: 'research', description: 'Check any coin: score, rug check, holders and volume', options: [
+    { ...ADDRESS, required: false, max_length: 300, description: 'Contract address or DEX Screener link. Leave empty to get a form.' },
+    { type: 3, name: 'network', description: 'Leave empty to detect it', required: false, choices: NETWORKS.map(([value, name]) => ({ name, value })) }] },
 ];
-const PRIVATE = 64;   // only the person who asked sees the answer
+const PRIVATE = 64;   // only the person who asked sees the answer: refusals, and the address to copy
 let publicKey = null;
 
-/* ---------- what the messages say ---------- */
+/* ---------- what the messages say ----------
+   Every answer is { files: pictures, alt: the same in a few words, color, components }. */
 const parse = (x, d) => { try { return x ? JSON.parse(x) : d; } catch { return d; } };
 const clip = (s, n) => { s = String(s ?? ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
-const plain = s => String(s ?? '').replace(/([\\*_~`|>#\[\]()<@])/g, '\\$1');
 const laneName = id => LANES[id]?.name || id;
-const dex = p => `https://dexscreener.com/${encodeURIComponent(p.chain)}/${encodeURIComponent(p.token)}`;
-const link = p => ({ type: 2, style: 5, label: 'DEX Screener', url: dex(p) });
+const BLUE = 0x075abe, GREEN = 0x027756, RED = 0xbd3549;
+const row = (...components) => ({ type: 1, components });
+const link = (label, url) => ({ type: 2, style: 5, label: clip(label, 80), url });
+const button = (label, custom_id, style = 2) => ({ type: 2, style, label, custom_id });
+const dex = p => link('DEX Screener', `https://dexscreener.com/${encodeURIComponent(p.chain)}/${encodeURIComponent(p.token)}`);
 const profit = p => `${signed(p.pnl)} (${pct(p.pnlPct)})`;
+const tone = n => n > 0 ? C.up : n < 0 ? C.down : C.ink2;
+const say = (title, text, color = RED, extra = {}) => ({ files: sheet({ kicker: 'Paper desk', title, blocks: [text && { text }], ...extra }), alt: `${title}. ${text || ''}`, color, components: [] });
 const MENU = 25;   // Discord's limit for one menu
 
 export function positionsMessage(id = null) {
   const open = db.prepare("SELECT * FROM positions WHERE status = 'open' ORDER BY opened_at DESC").all().map(positionOut);
   let p = id == null ? open[0] : open.find(x => x.id === id);
-  if (!p && id != null) { const row = db.prepare('SELECT * FROM positions WHERE id = ?').get(id); if (row) p = positionOut(row); }
-  if (!p) return { embeds: [{ color: 0x075abe, title: 'No open paper positions', description: 'The lanes buy when a coin passes every check.' }], components: [], attachments: [] };
-  const shown = open.slice(0, MENU);
-  const lines = shown.map(x => `${x.id === p.id ? '**▸ ' : ''}${plain(clip(x.symbol, 30))} ${profit(x)}${x.id === p.id ? '**' : ''} · ${laneName(x.lane)}`);
-  if (open.length > MENU) lines.push(`and ${open.length - MENU} older ones on the site`);
-  const rows = [];
-  if (shown.length > 1 || (shown.length && shown[0].id !== p.id)) rows.push({ type: 1, components: [{ type: 3, custom_id: 'pos-pick', placeholder: 'Show another position', options: shown.map(x => ({ label: clip(x.symbol || 'coin', 90), value: String(x.id), description: clip(`${profit(x)} · ${laneName(x.lane)}`, 100), default: x.id === p.id })) }] });
-  rows.push({ type: 1, components: [...(p.decision_id ? [{ type: 2, style: 1, label: 'Why it bought', custom_id: 'why:' + p.id }] : []), { type: 2, style: 2, label: 'Refresh', custom_id: 'pos:' + p.id }, link(p)] });
-  return { png: positionCard(p, exitRules(p.lane, settings())), embeds: [{ color: p.pnl >= 0 ? 0x027756 : 0xbd3549, title: `${open.length} open paper position${open.length === 1 ? '' : 's'}`, description: lines.join('\n') || undefined, image: { url: 'attachment://position.png' } }], components: rows };
+  if (!p && id != null) { const r = db.prepare('SELECT * FROM positions WHERE id = ?').get(id); if (r) p = positionOut(r); }
+  if (!p) return say('No open paper positions', 'The lanes buy when a coin passes every check.', BLUE);
+  const shown = open.slice(0, MENU), list = open.slice(0, 10), rows = [];
+  if (shown.length > 1 || (shown.length && shown[0].id !== p.id)) rows.push(row({ type: 3, custom_id: 'pos-pick', placeholder: 'Show another position', options: shown.map(x => ({ label: clip(x.symbol || 'coin', 90), value: String(x.id), description: clip(`${profit(x)} · ${laneName(x.lane)}`, 100), default: x.id === p.id })) }));
+  rows.push(row(...(p.decision_id ? [button('Why it bought', 'why:' + p.id, 1)] : []), copyButton(p.token), button('Refresh', 'pos:' + p.id), dex(p)));
+  const all = open.length > 1 ? sheet({ kicker: 'Paper desk', title: `${open.length} open positions`, side: signed(open.reduce((n, x) => n + x.pnl, 0)), sideColor: tone(open.reduce((n, x) => n + x.pnl, 0)), foot: 'Simulated paper trades', blocks: [
+    { rows: list.map(x => [`${coinLabel(x)} · ${laneName(x.lane)}`, profit(x), tone(x.pnl)]) }, open.length > list.length && { text: `and ${open.length - list.length} more in the menu${open.length > MENU ? ' and on the site' : ''}`, font: 'sans16' }] }) : [];
+  return { files: [positionCard(p, exitRules(p.lane, settings())), ...all], color: p.pnl >= 0 ? GREEN : RED, alt: `${p.symbol}, ${laneName(p.lane)} lane: ${profit(p)}. ${open.length} open.`, components: rows };
 }
 
-const MARK = { ok: '🟢', warn: '🟡', wait: '🟡', fail: '🔴' };
-// Everything in HQ's "Why it bought" window. Discord allows 6,000 characters in all, so long steps are cut.
 export function whyMessage(posId) {
   const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId), d = p && p.decision_id && db.prepare('SELECT * FROM decisions WHERE id = ?').get(p.decision_id);
   return d ? reasoning(d, p) : say('No saved reason for this position');
 }
-const say = (title, description, color = 0xbd3549) => ({ embeds: [{ color, title, description }], components: [], attachments: [] });
 
 export async function coinMessage(address) {
   const token = String(address || '').trim();
@@ -64,15 +75,13 @@ export async function coinMessage(address) {
   if (!all.n) {
     // Coins that fail the basics leave no decision, so say what the pool noted and what the rules make of it now.
     const seen = db.prepare(`SELECT symbol, first_seen, checked_at, note FROM candidates WHERE ${same}`).get(token);
-    if (seen && seen.checked_at) return say(`${plain(seen.symbol) || 'This coin'} was refused at the basics`, `${plain(seen.note)}.\nChecked <t:${Math.floor(seen.checked_at / 1000)}:R>.`);
-    if (seen) return say(`${plain(seen.symbol) || 'This coin'} is waiting to be checked`, `The Scanner found it <t:${Math.floor(seen.first_seen / 1000)}:R>.`, 0x075abe);
+    if (seen && seen.checked_at) return say(`${seen.symbol || 'This coin'} was refused at the basics`, `${seen.note}. Checked ${ago(seen.checked_at)}.`);
+    if (seen) return say(`${seen.symbol || 'This coin'} is waiting to be checked`, `The Scanner found it ${ago(seen.first_seen)}.`, BLUE);
     return unseen(token);
   }
   // The latest buy signal if there was one, otherwise the closest it came.
   const d = db.prepare(`SELECT * FROM decisions WHERE ${same} ORDER BY verdict = 'BUY' DESC, score DESC, at DESC LIMIT 1`).get(token);
-  const m = reasoning(d);
-  m.embeds[0].description = `Checked ${all.n} time${all.n === 1 ? '' : 's'} since <t:${Math.floor(all.first / 1000)}:D>, ${all.buys || 0} buy signal${all.buys === 1 ? '' : 's'}. Showing ${d.verdict === 'BUY' ? 'a buy signal' : 'its best score'}.\n` + m.embeds[0].description;
-  return m;
+  return reasoning(d, null, `Checked ${all.n} time${all.n === 1 ? '' : 's'} since ${etStamp(all.first)}, ${all.buys || 0} buy signal${all.buys === 1 ? '' : 's'}. Showing ${d.verdict === 'BUY' ? 'a buy signal' : 'its best score'}.`);
 }
 
 async function unseen(token) {
@@ -85,50 +94,59 @@ async function unseen(token) {
   if (days > OLD_MAX_DAYS) why.push(`it is over ${OLD_MAX_DAYS} days old`); else if (days > limit) why.push(`it is past Main's ${+limit.toFixed(1)}-day limit, so only Revival can buy it, and only while it is waking up`);
   if ((p.liquidity?.usd || 0) < s.minLiquidity) why.push('its liquidity is under your minimum');
   if (cap > s.maxMcap) why.push('its market cap is over your maximum'); else if (cap < s.minMcap) why.push('its market cap is under your minimum');
-  const m = say(title, `${lost}\n\n**${plain(p.baseToken.symbol)} right now:** pool ${days == null ? 'age unknown' : days < 1 ? Math.round(days * 24) + ' hours old' : days.toFixed(1) + ' days old'}, cap ${short(cap)}, liquidity ${short(p.liquidity?.usd)}.\n${why.length ? 'Under your rules: ' + why.join('; ') + '.' : 'It passes the size and age rules today.'}`);
-  m.components = [{ type: 1, components: [link({ chain: p.chainId, token })] }];
-  return m;
+  const age = days == null ? 'unknown' : days < 1 ? Math.round(days * 24) + ' hours' : days.toFixed(1) + ' days', rule = why.length ? 'Under your rules: ' + why.join('; ') + '.' : 'It passes the size and age rules today.';
+  return { ...say(title, lost, RED, { kicker: p.baseToken.symbol, blocks: [{ text: lost }, { cols: 3, facts: [['Pool age', age], ['Market cap', short(cap)], ['Liquidity', short(p.liquidity?.usd)]] }, { text: rule }] }),
+    alt: `${title}. ${p.baseToken.symbol}: pool ${age} old, cap ${short(cap)}. ${rule}`, components: [row(copyButton(token), button('Research this coin', `r:report:${p.chainId}:${token}`), dex({ chain: p.chainId, token }))] };
 }
 
-const ago = t => t ? `<t:${Math.floor(t / 1000)}:R>` : 'not yet';
+const ago = t => t ? sinceText(Date.now() - t) + ' ago' : 'not yet';
+// These answers are public in the server: no addresses, links or long ids from an error message.
+const safe = (s, n) => clip(String(s ?? '').replace(/https?:\/\/\S+/g, 'a website').replace(/\b\d{1,3}(\.\d{1,3}){3}\b/g, 'an address').replace(/\d{15,}/g, 'an id').replace(/channel …\d+/g, 'the channel'), n);
 // Same rule as HQ's pipeline: quiet for 10 minutes is down, an error in the last 10 minutes is a warning.
-const state = (b, now) => b.paused ? ['⏸️', 'Paused'] : !b.lastBeat || now - b.lastBeat > 600e3 ? ['🔴', 'Not responding'] : b.lastError && now - b.lastError.at < 600e3 ? ['🟡', 'Had an error'] : ['🟢', 'Running'];
+const state = (b, now) => b.paused ? ['Paused', C.ink3] : !b.lastBeat || now - b.lastBeat > 600e3 ? ['Not responding', C.down] : b.lastError && now - b.lastError.at < 600e3 ? ['Had an error', '#b07a00'] : ['Running', C.up];
 export async function botsMessage(id = null, now = Date.now()) {
   const list = (await cards()).filter(b => DESK_BOTS.includes(b.id)).sort((a, b) => DESK_BOTS.indexOf(a.id) - DESK_BOTS.indexOf(b.id));
   if (!list.length) return say('The bots are still starting', 'Try again in a minute.');
-  const one = list.find(b => b.id === id), bad = list.filter(b => !b.paused && state(b, now)[1] !== 'Running').length;
-  const embed = one ? { title: `${state(one, now)[0]} ${one.name}: ${state(one, now)[1]}`, description: clip(plain(one.does), 500), fields: [
-    { name: 'Doing now', value: clip(plain(one.task), 300) || '--' }, { name: 'Last sign of life', value: ago(one.lastBeat), inline: true }, { name: 'Rounds, 24 h', value: String(one.runs24h), inline: true }, { name: 'Errors, 24 h', value: String(one.errors24h), inline: true },
-    ...(one.lastError ? [{ name: 'Last error', value: `${clip(plain(one.lastError.message), 300)} (${ago(one.lastError.at)})` }] : [])] }
-    : { title: bad ? `${bad} of ${list.length} bots need a look` : `All ${list.length} trade bots are ${list.some(b => b.paused) ? 'running or paused' : 'running'}`, fields: list.map(b => ({ name: `${state(b, now)[0]} ${b.name}`, value: `${clip(plain(b.task), 160) || '--'}\n${ago(b.lastBeat)}` })) };
-  return { embeds: [{ color: bad ? 0xbd3549 : 0x027756, ...embed }], attachments: [], components: [
-    { type: 1, components: [{ type: 3, custom_id: 'bot-pick', placeholder: 'Look at one bot', options: [{ label: 'All bots', value: 'all', default: !one }, ...list.map(b => ({ label: b.name, value: b.id, description: state(b, now)[1], default: b.id === id }))] }] },
-    { type: 1, components: [{ type: 2, style: 2, label: 'Refresh', custom_id: 'bot:' + (one ? id : 'all') }] }] };
+  const one = list.find(b => b.id === id), bad = list.filter(b => !b.paused && state(b, now)[0] !== 'Running').length;
+  const title = one ? one.name : bad ? `${bad} of ${list.length} bots need a look` : `All ${list.length} trade bots are ${list.some(b => b.paused) ? 'running or paused' : 'running'}`;
+  const files = one ? sheet({ kicker: 'Trade bots', title, side: state(one, now)[0], sideColor: state(one, now)[1], sub: safe(one.does, 300), at: now, blocks: [
+    { head: 'Doing now' }, { text: safe(one.task, 300) || '--' }, { cols: 3, facts: [['Last sign of life', ago(one.lastBeat)], ['Rounds, 24 h', String(one.runs24h ?? '--')], ['Errors, 24 h', String(one.errors24h ?? '--')]] },
+    one.lastError && { head: 'Last error' }, one.lastError && { text: `${safe(one.lastError.message, 300)} (${ago(one.lastError.at)})`, font: 'sans16' }] })
+    : sheet({ kicker: 'Trade bots', title, at: now, blocks: [{ rows: list.map(b => [b.name, state(b, now)[0], state(b, now)[1], safe(b.task, 160) || '--', state(b, now)[1]]) }] });
+  return { files, color: bad ? RED : GREEN, alt: `${title}. ${(one ? [one] : list).map(b => `${b.name}: ${state(b, now)[0]}, ${safe(b.task, 80)}${one?.lastError ? '. Last error: ' + safe(one.lastError.message, 200) : ''}`).join('; ')}`, components: [
+    row({ type: 3, custom_id: 'bot-pick', placeholder: 'Look at one bot', options: [{ label: 'All bots', value: 'all', default: !one }, ...list.map(b => ({ label: b.name, value: b.id, description: state(b, now)[0], default: b.id === id }))] }), row(button('Refresh', 'bot:' + (one ? id : 'all')))] };
 }
 
-function reasoning(d, p = null) {
-  const buy = p && db.prepare("SELECT reason FROM fills WHERE position_id = ? AND side = 'buy' ORDER BY id LIMIT 1").get(p.id);
-  const lane = p?.lane === 'random' ? 'Picked at random from coins that passed safety, to compare with the bot\'s real picks.' : '';
-  const fields = !p ? [] : [{ name: `${laneName(p.lane)} lane`, value: clip([lane, buy?.reason && plain(buy.reason) + '.'].filter(Boolean).join('\n') || '--', 500) }];
-  parse(d.steps, []).forEach((s, i) => {
-    let value = clip(plain(s.text), 420) || '--';
-    for (const l of (s.links || []).slice(0, 3)) { const a = `\n[${plain(clip(l.title, 70))}](${l.url})`; if (/^https?:\/\/[^\s()]+$/.test(l.url) && value.length + a.length <= 900) value += a; }
-    fields.push({ name: `${MARK[s.state] || '⚪'} ${i + 1}. ${clip(s.name, 60)}`, value });
-  });
-  const lanes = Object.entries(parse(d.lanes, {}) || {});
-  if (lanes.length) fields.push({ name: 'Lanes and Risk', value: clip(lanes.map(([k, v]) => `**${laneName(k)}** ${plain(v)}`).join('\n'), 600) });
-  const move = v => v == null ? '--' : pct(v * 100);
-  const after = [['15 min', d.out_15m], ['1 hour', d.out_1h], ['4 hours', d.out_4h], ['Best', d.peak_4h != null ? d.peak_4h - 1 : null], ['Worst', d.trough_4h != null ? d.trough_4h - 1 : null]];
+// HQ's "Why it bought" window as cards.
+function reasoning(d, p = null, intro = null) {
+  const buy = p && db.prepare("SELECT reason FROM fills WHERE position_id = ? AND side = 'buy' ORDER BY id LIMIT 1").get(p.id), steps = parse(d.steps, []);
+  const lane = p && [p.lane === 'random' ? 'Picked at random from coins that passed safety, to compare with the bot\'s real picks.' : '', buy?.reason && buy.reason[0].toUpperCase() + buy.reason.slice(1) + '.'].filter(Boolean).join(' ');
+  const move = v => v == null ? '--' : pct(v * 100), after = [['After 15 min', d.out_15m], ['After 1 hour', d.out_1h], ['After 4 hours', d.out_4h], ['Best', d.peak_4h != null ? d.peak_4h - 1 : null], ['Worst', d.trough_4h != null ? d.trough_4h - 1 : null]];
   const ending = !d.done ? 'The Brain is still following this coin (4 hours in total).' : d.label === 1 ? 'It reached your take-profit level before your stop.' : d.label === 0 ? 'It hit your stop level before your target.' : 'It hit neither level within 4 hours.';
-  fields.push({ name: 'What happened next', value: after.map(([l, v]) => `${l} **${move(v)}**`).join(' · ') + '\n' + ending });
-  const trades = db.prepare('SELECT * FROM positions WHERE decision_id = ? ORDER BY id LIMIT 8').all(d.id).map(positionOut);
-  if (trades.length) fields.push({ name: 'Trades from this decision', value: clip(trades.map(t => `${laneName(t.lane)}: ${money(t.cost_usd)} → ${profit(t)} · ${t.status === 'open' ? 'still open' : t.exitText}`).join('\n'), 600) });
+  const trades = db.prepare('SELECT * FROM positions WHERE decision_id = ? ORDER BY id LIMIT 8').all(d.id).map(positionOut), lanes = Object.entries(parse(d.lanes, {}) || {});
   const brain = d.brain_adj ? ` (${d.base_score} ${d.brain_adj > 0 ? '+' : '−'} ${Math.abs(d.brain_adj).toFixed(1)} from the Brain)` : '';
-  const embed = { color: 0x075abe, title: clip(`${plain(d.symbol)} · ${d.verdict}`, 200), description: `Checked <t:${Math.floor(d.at / 1000)}:f> · score ${d.score}${brain} · cap ${short(d.mcap)}`, fields };
-  const size = () => embed.title.length + embed.description.length + fields.reduce((n, f) => n + f.name.length + f.value.length, 0);
-  for (let max = 380; size() > 5900 && max > 60; max -= 40) for (const f of fields) f.value = clip(f.value, max);
-  return { embeds: [embed], components: [{ type: 1, components: [link(d)] }], attachments: [] };
+  const links = steps.flatMap(s => s.links || []).filter(l => /^https?:\/\/[^\s()]+$/.test(l.url) && l.url.length <= 512).slice(0, 5);
+  const files = sheet({ kicker: p ? `Why it bought · ${laneName(p.lane)} lane` : 'What the bot decided', title: coinLabel(d), tag: [d.verdict, d.verdict === 'BUY' ? 'ok' : d.verdict === 'REJECT' ? 'fail' : 'warn'], sub: `${etStamp(d.at)} · score ${d.score}${brain} · cap ${short(d.mcap)}`, blocks: [
+    intro && { text: intro, font: 'sans16' }, lane && { text: lane, font: 'sans16' }, { rule: true }, { steps },
+    lanes.length && { head: 'Lanes and Risk' }, lanes.length && { rows: lanes.map(([k, v]) => [laneName(k), '', null, String(v), C.lane[k] || C.ink3]) },
+    { head: 'What happened next' }, { cols: 3, facts: after.map(([l, v]) => [l, move(v), tone(v || 0)]) }, { text: ending, font: 'sans16' },
+    trades.length && { head: 'Trades from this decision' }, trades.length && { rows: trades.map(t => [`${laneName(t.lane)} · ${money(t.cost_usd)} in`, profit(t), tone(t.pnl), t.status === 'open' ? 'Still open' : 'Sold: ' + t.exitText, C.lane[t.lane]]) }] }).slice(0, 10);
+  return { files, color: BLUE, alt: clip(`${d.symbol}: ${d.verdict}, score ${d.score}. ${intro || lane || ''} ${steps.map(s => s.name + ': ' + s.text).join(' ')}`, 1000), components: [row(copyButton(d.token), button('Research this coin', `r:report:${d.chain}:${d.token}`), dex(d)), ...(links.length ? [row(...links.map(l => link(l.title || 'Source', l.url)))] : [])] };
 }
+
+/* ---------- /research: HQ's Token research page, for anyone in the server ---------- */
+const FORM = { type: 9, data: { custom_id: 'research', title: 'Token research', components: [
+  { type: 18, label: 'Contract address or DEX Screener link', component: { type: 4, custom_id: 'address', style: 1, min_length: 20, max_length: 300, required: true, placeholder: 'Paste it here' } },
+  { type: 18, label: 'Network', component: { type: 3, custom_id: 'network', required: false, placeholder: 'Auto-detect', options: NETWORKS.map(([value, label]) => ({ label, value })) } }] } };
+export async function researchMessage(address, network = 'auto', page = 'report') {
+  const r = await look(address, network || 'auto'), again = button('Look up another coin', 'research');
+  if (r.error) return { ...say(r.error, null, RED, { kicker: 'Token research' }), components: [row(again)] };
+  if (r.nets) { const a = normalize(address); return { ...say('Which network?', 'This address has a coin on more than one network.', BLUE, { kicker: 'Token research' }), components: [row(...r.nets.slice(0, 5).map(n => button(netName(n), `r:report:${n}:${a}`, 1)))] }; }
+  const g = r.grade;
+  return { files: researchCards(r, page), color: g.rug === 'Fail' ? RED : g.rug === 'Pass' ? GREEN : 0xb07a00, alt: `${r.name} ($${r.symbol}): ${g.score}/10, ${g.label}. Rug check: ${g.rug}.`, components: [
+    row(...PAGES.map(([id, label]) => button(label, `r:${id}:${r.chain}:${r.addr}`, id === page ? 1 : 2))), row(copyButton(r.addr), ...researchLinks(r).map(x => link(...x))), row(again)] };
+}
+const soldMessage = () => { const f = findings(); return { files: soldCards(f), color: BLUE, alt: `${f.coins.filter(c => c.up >= 20).length} of ${f.coins.length} coins went up 20% or more after being sold.`, components: [row(button('Refresh', 'sold'))] }; };
 
 /* ---------- Discord calls in ---------- */
 export function signedByDiscord(key, signature, timestamp, raw, now = Date.now()) {
@@ -140,22 +158,35 @@ export function signedByDiscord(key, signature, timestamp, raw, now = Date.now()
 }
 
 // What to answer at once, and the message to fill in after (Discord wants the first answer within 3 seconds).
+// Everyone in the server sees the answers. Anyone may use /research and copy an address; the trade bot's own commands are John's.
 export function answer(i, owner = kv.get('ping-user', null)) {
   if (i.type === 1) return { now: { type: 1 } };
   const no = content => ({ now: { type: 4, data: { content, flags: PRIVATE } } });
+  const post = then => ({ now: { type: 5 }, then }), change = then => ({ now: { type: 6 }, then });
+  const [what, ...rest] = String(i.data?.custom_id ?? '').split(':'), opt = name => i.data.options?.find(o => o.name === name)?.value;
+  if (i.type === 2 && i.data?.name === 'research') return opt('address') ? post(() => researchMessage(opt('address'), opt('network'))) : { now: FORM };
+  if (i.type === 5 && what === 'research') {
+    const field = Object.fromEntries((i.data.components || []).map(c => c.component || c.components?.[0]).filter(Boolean).map(c => [c.custom_id, c.value ?? c.values?.[0]]));
+    return post(() => researchMessage(field.address, field.network));
+  }
+  if (i.type === 3 && what === 'research') return { now: FORM };
+  if (i.type === 3 && what === 'r') return change(() => researchMessage(rest[2], rest[1], rest[0]));
+  if (i.type === 3 && what === 'copy' && /^[A-Za-z0-9]{20,66}$/.test(rest[0])) return no(rest[0]);
   const user = i.member?.user?.id || i.user?.id;
   if (!owner) return no('The bot is still starting. Try again in a minute.');
   if (user !== owner) return no('Only the owner of this server can use this.');
-  if (i.type === 2 && i.data?.name === 'positions') return { now: { type: 5 }, then: () => positionsMessage() };
-  if (i.type === 2 && i.data?.name === 'bots') return { now: { type: 5 }, then: () => botsMessage() };
-  if (i.type === 2 && i.data?.name === 'coin') return { now: { type: 5 }, then: () => coinMessage(i.data.options?.[0]?.value) };
+  if (i.type === 2) {
+    const make = { positions: () => positionsMessage(), bots: () => botsMessage(), coin: () => coinMessage(opt('address')), sold: soldMessage }[i.data?.name];
+    if (make) return post(make);
+  }
   if (i.type === 3) {
-    const [what, id] = String(i.data?.custom_id).split(':');
-    if (what === 'pos-pick') return { now: { type: 6 }, then: () => positionsMessage(+i.data.values?.[0]) };
-    if (what === 'pos') return { now: { type: 6 }, then: () => positionsMessage(+id) };
-    if (what === 'bot-pick') return { now: { type: 6 }, then: () => botsMessage(i.data.values?.[0]) };
-    if (what === 'bot') return { now: { type: 6 }, then: () => botsMessage(id) };
-    if (what === 'why') return { now: { type: 5, data: { flags: PRIVATE } }, then: () => whyMessage(+id) };
+    const id = rest[0], pick = i.data.values?.[0];
+    if (what === 'pos-pick') return change(() => positionsMessage(+pick));
+    if (what === 'pos') return change(() => positionsMessage(+id));
+    if (what === 'bot-pick') return change(() => botsMessage(pick));
+    if (what === 'bot') return change(() => botsMessage(id));
+    if (what === 'sold') return change(soldMessage);
+    if (what === 'why') return post(() => whyMessage(+id));
   }
   return no('That button or command is no longer in use.');
 }
@@ -164,10 +195,11 @@ export function answer(i, owner = kv.get('ping-user', null)) {
 const HEADERS = { 'User-Agent': 'DiscordBot (https://github.com/lujuru/lujurus-core, 1.0)' };
 const wait = ms => new Promise(r => setTimeout(r, ms));
 async function fill(i, message, tries = 4) {
-  const { png, ...body } = message, json = JSON.stringify({ ...body, allowed_mentions: { parse: [] }, attachments: png ? [{ id: 0, filename: 'position.png' }] : [] });
+  const { files = [], alt, color, components = [], content = '' } = message, name = k => `card-${k}.png`;
+  const json = JSON.stringify({ content, components, allowed_mentions: { parse: [] }, embeds: files.map((_, k) => ({ color, image: { url: 'attachment://' + name(k) } })), attachments: files.map((_, k) => ({ id: k, filename: name(k), description: k ? undefined : clip(alt, 1000) })) });
   for (let n = 1; ; n++) {
     let send = json, headers = { ...HEADERS, 'Content-Type': 'application/json' };
-    if (png) { send = new FormData(); send.append('payload_json', json); send.append('files[0]', new Blob([png], { type: 'image/png' }), 'position.png'); headers = HEADERS; }
+    if (files.length) { send = new FormData(); send.append('payload_json', json); files.forEach((f, k) => send.append(`files[${k}]`, new Blob([f], { type: 'image/png' }), name(k))); headers = HEADERS; }
     let error, again = true, pause = 500 * 2 ** n;
     try {
       const r = await fetch(`${API}/webhooks/${i.application_id}/${i.token}/messages/@original`, { method: 'PATCH', headers, body: send, signal: AbortSignal.timeout(15000) });
@@ -182,7 +214,7 @@ async function fill(i, message, tries = 4) {
     await wait(pause);
   }
 }
-const noPicture = ({ png, ...m }) => ({ ...m, embeds: m.embeds?.map(({ image, ...e }) => e) });
+const noPicture = m => ({ components: m.components, content: clip(m.alt, 1900) });
 
 // Unfinished answers are written down first, so one cut off by a restart is finished after it. Discord allows 15 minutes.
 const FRESH = 14 * 60e3, pending = () => kv.get('commands-pending', []).filter(x => Date.now() - x.at < FRESH);
@@ -194,14 +226,14 @@ async function finish(i) {
   try {
     const m = await then();
     try { await fill(i, m); }
-    catch (e) { problem = e; if (m.png) await fill(i, noPicture(m)); else throw e; }
+    catch (e) { problem = e; if (m.files?.length) await fill(i, noPicture(m)); else throw e; }
   } catch (e) {
     problem = e;
     // A failed button keeps the message it was on; a failed command says so.
     if (now.type === 5) await fill(i, { content: 'The trade bot could not load that. Try again in a minute.' }, 1).catch(() => {});
   }
   forget(i);
-  if (problem) { console.error('command failed:', problem.message); notify('🔴 A command had trouble', clip(plain(problem.message), 500)); }
+  if (problem) { console.error('command failed:', problem.message); notify('A command had trouble', clip(problem.message, 500)); }
 }
 export const finishPending = () => Promise.all(pending().map(x => finish(x.i)));
 
@@ -220,7 +252,7 @@ export async function interactions(req, res) {
   send(200, now);
   // Discord gives up after 3 seconds. Its clock is in the signature, so a late answer can be measured and reported.
   const late = Date.now() / 1000 - +req.headers['x-signature-timestamp'];
-  if (late > 2.5) { console.error('slow command answer:', late.toFixed(1), 's'); if (Date.now() - slowTold > 30 * 60e3) { slowTold = Date.now(); notify('🔴 The server is answering slowly', `A command took about ${Math.round(late)} seconds to reach an answer. Discord allows 3.`); } }
+  if (late > 2.5) { console.error('slow command answer:', late.toFixed(1), 's'); if (Date.now() - slowTold > 30 * 60e3) { slowTold = Date.now(); notify('The server is answering slowly', `A command took about ${Math.round(late)} seconds to reach an answer. Discord allows 3.`); } }
   if (then) { await wait(250); await finish(i); }
 }
 
@@ -255,7 +287,7 @@ export function startCommands() {
       console.log('commands ready');
     } catch (e) {
       console.error('commands', e.message);
-      if (!e.transient && e.name !== 'TimeoutError' && e.name !== 'TypeError' && told !== e.message) { told = e.message; notify('🔴 Commands are not set up yet', `${e.message}\nIt tries again every 10 minutes.`); }
+      if (!e.transient && e.name !== 'TimeoutError' && e.name !== 'TypeError' && told !== e.message) { told = e.message; notify('Commands are not set up yet', `${e.message}\nIt tries again every 10 minutes.`); }
       setTimeout(go, told === e.message ? 10 * 60e3 : 60e3).unref();
     }
   };

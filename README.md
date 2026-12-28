@@ -24,6 +24,9 @@ Code for John's own server (Oracle Cloud Always Free: 4 Arm cores, 24 GB memory,
 ## Discord commands
 - `server/commands.mjs` answers slash commands. `/positions` shows open paper positions with the same numbers as HQ, and "Why it bought" shows the Analyst's full reasoning.
 - `/bots` shows what each trade bot is doing. `/coin` shows what the bot decided about a coin, from its address.
+- `/sold` shows what coins did after the desk sold them (`server/aftermath.mjs`). It reads 15-minute prices for 7 days after each sale and replays the same buys under other selling rules. It changes no setting. One report is posted in HQ chat when the first pass is done.
+- `/research` is HQ's Token research page: paste an address, pick a network or let it find one. `server/token-check.mjs` is a copy of HQ's `public/token-check.js`; after changing that file, run `tools/sync-research.sh /path/to/claude-hq`.
+- Answers are public pictures drawn by `server/cards.mjs`. Only the server owner can use the trade bot commands. Anyone can use `/research` and "Copy address", which answers privately with only the address so it can be long-pressed on a phone.
 - Discord calls `https://<host>/discord/interactions`. Each call must carry Discord's signature, and only the server's owner gets an answer. Commands only read.
 - On start the server saves that address on the bot and adds the commands. To add one, extend `COMMANDS` and `answer`.
 

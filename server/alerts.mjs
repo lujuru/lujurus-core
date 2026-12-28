@@ -3,7 +3,8 @@
 // HQ or name it: the pictures say "Paper desk" and nothing else.
 import { bot, cards } from './bots.mjs';
 import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart, REVIEWABLE, exitRules, NOT_OLD, IS_OLD } from './desk.mjs';
-import { tradeCard, dailyCard, signalCard } from './cards.mjs';
+import { tradeCard, dailyCard, signalCard, sheet } from './cards.mjs';
+import { startAftermath } from './aftermath.mjs';
 import { reasonText } from './executor.mjs';
 import { setUpChannels, channelId, ownerId } from './channels.mjs';
 
@@ -24,22 +25,26 @@ let me = null, token = null, busy = false;
 const queue = [];
 const usd = n => (n < 0 ? '-$' : '$') + Math.abs(n).toFixed(2);
 
-// The only plain text is a ping (buyPing, winPing). Each message is the picture card inside an embed. For a coin, the embed's title
-// is a link to its public DEX Screener chart, the contract address sits in a copy box (tap and hold, or
-// click, to copy it), and link buttons open the chart and the coin's page. Nothing links to HQ.
+// The only plain text is a ping (buyPing, winPing) and the contract address in a copy box. Everything else is a picture card.
+// On a phone the box is hard to copy from, so "Copy address" answers with a message that holds only the address.
+// Link buttons open the chart and the coin's page. Nothing links to HQ.
+export const copyButton = token => ({ type: 2, style: 1, label: 'Copy address', custom_id: 'copy:' + token });
 const CHART = { solana: 'solana', bsc: 'bsc', base: 'base', robinhood: 'robinhood' };
-function coinBits(chain, token, symbol, color) {
+function coinBits(chain, token, color) {
   const chart = `https://dexscreener.com/${CHART[chain] || chain}/${token}`;
-  const btn = [{ type: 2, style: 5, label: 'Chart', emoji: { name: '📈' }, url: chart }];
-  if (chain === 'solana') btn.push({ type: 2, style: 5, label: 'Solscan', emoji: { name: '🔎' }, url: `https://solscan.io/token/${token}` });
-  if (chain === 'solana' && /pump$/i.test(token)) btn.push({ type: 2, style: 5, label: 'pump.fun', emoji: { name: '💊' }, url: `https://pump.fun/coin/${token}` });
-  return { embed: { title: `▸ ${symbol} · open chart`, url: chart, description: '```\n' + token + '\n```', color }, components: [{ type: 1, components: btn }] };
+  const btn = [copyButton(token), { type: 2, style: 5, label: 'Chart', url: chart }];
+  if (chain === 'solana') btn.push({ type: 2, style: 5, label: 'Solscan', url: `https://solscan.io/token/${token}` });
+  if (chain === 'solana' && /pump$/i.test(token)) btn.push({ type: 2, style: 5, label: 'pump.fun', url: `https://pump.fun/coin/${token}` });
+  return { embed: { description: '```\n' + token + '\n```', color }, components: [{ type: 1, components: btn }] };
 }
 async function send(msg, png, filename, to = alertSettings().channelId) {
   if (!token) throw new Error('DISCORD_TOKEN is not set on the server');
   const fd = new FormData();
-  fd.append('payload_json', JSON.stringify({ content: msg.content || '', embeds: [{ ...(msg.embed || {}), ...(png ? { image: { url: 'attachment://' + filename } } : {}) }], components: msg.components || [], allowed_mentions: { parse: [], users: msg.ping ? [msg.ping] : [] }, attachments: png ? [{ id: 0, filename }] : [] }));
-  if (png) fd.append('files[0]', new Blob([png], { type: 'image/png' }), filename);
+  // png: one picture, or a list for a report that needs several.
+  const files = [png || []].flat(), name = k => k ? `${k + 1}-${filename}` : filename;
+  const embeds = files.length ? files.map((_, k) => ({ ...(k ? { color: msg.embed?.color } : msg.embed), image: { url: 'attachment://' + name(k) } })) : [msg.embed || {}];
+  fd.append('payload_json', JSON.stringify({ content: msg.content || '', embeds, components: msg.components || [], allowed_mentions: { parse: [], users: msg.ping ? [msg.ping] : [] }, attachments: files.map((_, k) => ({ id: k, filename: name(k), description: k ? undefined : msg.alt?.slice(0, 1000) })) }));
+  files.forEach((f, k) => fd.append(`files[${k}]`, new Blob([f], { type: 'image/png' }), name(k)));
   const r = await fetch(`${API}/channels/${to}/messages`, { method: 'POST', headers: { Authorization: 'Bot ' + token, 'User-Agent': 'DiscordBot (paper-desk, 1.0)' }, body: fd, signal: AbortSignal.timeout(15000) });
   if (r.status === 429) { const j = await r.json().catch(() => ({})); const e = new Error('Discord asked to wait'); e.wait = (j.retry_after || 5) * 1000; throw e; }
   if (r.status >= 500) throw Object.assign(new Error('Discord temporarily unavailable'), { transient: true });
@@ -101,7 +106,7 @@ export function tradeJob(kind, posId, at = Date.now()) {
     const png = tradeCard(side, p, { at, usd: f.usd || p.cost_usd, pnl, fill: f.fill_price, fraction: p.qty ? f.qty / p.qty : 0.5,
       reasonText: reasonText(f.reason || p.exit_reason || ''), setup: p.setup || d?.setup, score: p.score ?? d?.score, s: exitRules(p.lane, settings()) });
     const col = side === 'buy' ? 0x075abe : side === 'partial' || pnl >= 0 ? 0x027756 : 0xbd3549;
-    return { msg: coinBits(p.chain, p.token, p.symbol || 'coin', col), png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
+    return { msg: coinBits(p.chain, p.token, col), png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
   };
 }
 // Pings John. The rule is his (Dec 28): only on evidence, and only when at least $10 is in it.
@@ -166,12 +171,20 @@ function signalJob(decId) {
   return async () => {
     const d = db.prepare('SELECT * FROM decisions WHERE id = ?').get(decId);
     if (!d) throw new Error('decision gone');
-    return { msg: coinBits(d.chain, d.token, d.symbol || 'coin', 0x075abe), png: signalCard(d, parse(d.steps, [])), filename: `signal-${d.id}.png` };
+    return { msg: coinBits(d.chain, d.token, 0x075abe), png: signalCard(d, parse(d.steps, [])), filename: `signal-${d.id}.png` };
   };
 }
 
-// A red notice in the alert channel.
-export const notify = (title, description) => enqueue(async () => ({ png: null, filename: 'notice', msg: { embed: { color: 0xbd3549, title, description } } }));
+// A notice as a card. A link inside it becomes a button, because a picture cannot be clicked.
+export function noticeJob(title, description, good = false) {
+  const url = String(description).match(/https:\/\/\S+/)?.[0], text = url ? description.replace(url, 'use the button below.') : description, color = good ? 0x027756 : 0xbd3549, alt = `${title}. ${text}`;
+  const components = url ? [{ type: 1, components: [{ type: 2, style: 5, label: 'Open the link', url }] }] : [];
+  return async () => {
+    try { return { png: sheet({ kicker: 'Paper desk', title, side: good ? 'Back' : null, sideColor: '#027756', blocks: text.split('\n').map(t => ({ text: t })) }), filename: 'notice.png', msg: { alt, components, embed: { color } } }; }
+    catch { return { png: null, filename: 'notice', msg: { components, embed: { color, title, description: text } } }; }   // a notice must arrive even if drawing fails
+  };
+}
+export const notify = (title, description, good) => enqueue(noticeJob(title, description, good));
 export function testAlert() { return { queued: enqueue(dailyJob('Test card · Daily P&L')) }; }
 export function alertPreview(kind) {
   const p = db.prepare('SELECT id FROM positions ORDER BY id DESC LIMIT 1').get();
@@ -195,11 +208,10 @@ export async function healthWatch() {
       state[c.id] = { down: true, at: now };
       const mins = c.lastBeat ? Math.round((now - c.lastBeat) / 60e3) : null;
       const err = c.lastError && (c.lastError.message || c.lastError.text);
-      enqueue(async () => ({ png: null, filename: 'health-' + c.id, msg: { embed: { color: 0xbd3549, title: `🔴 ${c.name} stopped`,
-        description: `No heartbeat ${mins != null ? `for ${mins} min` : 'yet'}.${c.task ? `\nLast task: ${String(c.task).slice(0, 160)}` : ''}${err ? `\nLast error: ${String(err).slice(0, 200)}` : ''}` } } }));
+      notify(`${c.name} stopped`, `No heartbeat ${mins != null ? `for ${mins} min` : 'yet'}.${c.task ? `\nLast task: ${String(c.task).slice(0, 160)}` : ''}${err ? `\nLast error: ${String(err).slice(0, 200)}` : ''}`);
     } else if (!quiet && was) {
       const down = Math.round((now - state[c.id].at) / 60e3); delete state[c.id];
-      enqueue(async () => ({ png: null, filename: 'health-' + c.id, msg: { embed: { color: 0x027756, title: `🟢 ${c.name} is running again`, description: `Back after about ${down} min.` } } }));
+      notify(`${c.name} is running again`, `Back after about ${down} min.`, true);
     }
   }
   kv.set('health-state', state);
@@ -220,6 +232,7 @@ export function startAlerts() {
       .catch(e => { console.error('ping user', e.message); setTimeout(findOwner, 10 * 60e3).unref(); });
     if (!kv.get('ping-user', null)) setTimeout(findOwner, 5e3).unref();
   }
+  if (token) startAftermath({ post: cards => enqueue(async () => ({ png: cards(), filename: 'after-the-sale.png', msg: { embed: { color: 0x075abe } } })) });
   // Start from now: never flood the channel with old trades.
   // One card by itself after this update, so John can see alerts reach Discord without pressing anything.
   // It shows the real results so far. Sent once; a later restart does not repeat it.

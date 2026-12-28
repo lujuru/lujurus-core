@@ -73,7 +73,7 @@ export async function setUpChannels({ kv, token, alertId, notice, jobs = JOBS, r
       console.error('channel setup', job.id, e.message);
       if (!e.transient && e.name !== 'TimeoutError' && e.name !== 'TypeError' && state[job.id]?.error !== e.message) {
         state[job.id] = { error: e.message };
-        notice(`🔴 ${job.category} channel setup is waiting`, `${e.message} It tries again every 10 minutes.`);
+        notice(`${job.category} channel setup is waiting`, `${e.message} It tries again every 10 minutes.`);
       }
     }
     kv.set('channel-jobs', state);

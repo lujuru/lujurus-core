@@ -100,14 +100,14 @@ test('a bot that goes quiet gets one red Discord notice, then a green one when i
   const { startAlerts, healthWatch } = await import('../alerts.mjs');
   startAlerts();
   const real = globalThis.fetch, sent = [];
-  globalThis.fetch = async (u, init) => { const fd = init.body; sent.push(JSON.parse(fd.get('payload_json')).embeds[0].title); return new Response('{}', { status: 200 }); };
+  globalThis.fetch = async (u, init) => { const fd = init.body; sent.push(JSON.parse(fd.get('payload_json')).attachments[0]?.description); return new Response('{}', { status: 200 }); };
   try {
     const x = bot('quiet-test', { name: 'Quiet test' });
     await healthWatch(); await healthWatch();               // never beat: exactly one notice
     await new Promise(r => setTimeout(r, 300));
     x.beat('working'); await healthWatch();
     await new Promise(r => setTimeout(r, 2600));
-    assert.deepEqual(sent.filter(t => /Quiet test/.test(t)), ['🔴 Quiet test stopped', '🟢 Quiet test is running again']);
+    assert.deepEqual(sent.filter(t => /Quiet test/.test(t)).map(t => t.split('.')[0]), ['Quiet test stopped', 'Quiet test is running again']);
   } finally { globalThis.fetch = real; delete process.env.DISCORD_TOKEN; }
 });
 test('the wins channel gets closed trades with a profit, and nothing else', async () => {

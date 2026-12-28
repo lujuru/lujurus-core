@@ -21,6 +21,12 @@ export const C = {
 const rgb = h => { const n = parseInt(h.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; };
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 
+// The fonts hold plain Latin letters only: straighten quotes, drop accents and emoji, mark the rest with a question mark.
+export const clean = s => String(s ?? '').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').replace(/↗/g, '').replace(/[\p{Extended_Pictographic}\u200b-\u200f\ufe0f\u{1f1e6}-\u{1f1ff}\u{1f3fb}-\u{1f3ff}]/gu, '').replace(/[À-ɏ]/g, ch => ch.normalize('NFD')[0]).replace(/\s+/g, ' ');
+
+// What to call a coin on a card: its symbol, or its name or address when the fonts cannot draw the symbol.
+export const coinLabel = p => [p.symbol, p.name].find(x => x && /[A-Za-z0-9]/.test(clean(x)) && !/[^\x20-\x7e·−→•≥…×]/.test(clean(x).trim())) || (p.token ? p.token.slice(0, 6) + '…' : '?');
+
 export class Card {
   constructor(w, h) { this.w = w; this.h = h; this.W = w * S; this.H = h * S; this.px = new Uint8Array(this.W * this.H * 3).fill(255); }
   blend(i, c, a) { if (a <= 0) return; if (a > 1) a = 1; const p = this.px, o = i * 3; p[o] += (c[0] - p[o]) * a; p[o + 1] += (c[1] - p[o + 1]) * a; p[o + 2] += (c[2] - p[o + 2]) * a; }
@@ -84,19 +90,31 @@ export class Card {
   }
   measure(font, text, spacing = 0) {
     const f = fonts()[font]; let w = 0;
-    for (const ch of String(text)) { const g = f.g[ch] || f.g['?']; w += g[0] + spacing * S; }
+    text = clean(text);
+    for (const ch of text) { const g = f.g[ch] || f.g['?']; w += g[0] + spacing * S; }
     return (w - (text.length ? spacing * S : 0)) / S;
   }
   fit(font, text, max, spacing = 0) {
-    text = String(text);
+    text = clean(text);
     if (this.measure(font, text, spacing) <= max) return text;
     while (text.length > 1 && this.measure(font, text + '…', spacing) > max) text = text.slice(0, -1);
     return text.trimEnd() + '…';
   }
+  // A round picture { w, h, rgba } at x, y, averaged down to size.
+  picture(img, x, y, size) {
+    const n = Math.round(size * S), side = Math.min(img.w, img.h), ox = (img.w - side) >> 1, oy = (img.h - side) >> 1, X = Math.round(x * S), Y = Math.round(y * S);
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const cover = clamp(n / 2 - Math.hypot(i + 0.5 - n / 2, j + 0.5 - n / 2) + 0.5, 0, 1); if (!cover || X + i >= this.W || Y + j >= this.H) continue;
+      const x0 = Math.floor(i / n * side), x1 = Math.max(x0 + 1, Math.floor((i + 1) / n * side)), y0 = Math.floor(j / n * side), y1 = Math.max(y0 + 1, Math.floor((j + 1) / n * side));
+      let r = 0, g = 0, b = 0, a = 0;
+      for (let v = y0; v < y1; v++) for (let u = x0; u < x1; u++) { const o = ((v + oy) * img.w + u + ox) * 4, k = img.rgba[o + 3]; r += img.rgba[o] * k; g += img.rgba[o + 1] * k; b += img.rgba[o + 2] * k; a += k; }
+      if (a) this.blend((Y + j) * this.W + X + i, [r / a, g / a, b / a], cover * a / ((x1 - x0) * (y1 - y0) * 255));
+    }
+  }
   // Text with its top at y (1× units). align: left, right, center.
   text(font, text, x, y, color, { spacing = 0, align = 'left', max = null } = {}) {
     const f = fonts()[font], c = rgb(color);
-    text = max ? this.fit(font, text, max, spacing) : String(text);
+    text = max ? this.fit(font, text, max, spacing) : clean(text);
     let w = this.measure(font, text, spacing);
     let pen = (align === 'right' ? x - w : align === 'center' ? x - w / 2 : x) * S;
     const top = y * S;
@@ -130,73 +148,65 @@ const dur = ms => { const m = Math.round(ms / 60e3); return m < 60 ? m + 'm' : m
 const stamp = t => new Date(t).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).toUpperCase() + ' ET';
 const LANE = { main: 'Main', runner: 'Runner', revival: 'Revival', early: 'Early', momentum: 'Momentum', random: 'Random' };
 
+const SW = 640, IN = 36, IW = SW - IN * 2;   // phone-friendly cards: width, margin, inner width
 function frame(w, h, lane, at, label) {
   const c = new Card(w, h);
   c.gradient(C.bg1, C.bg2);
   c.rect(20, 20, w - 40, h - 40, 22, C.card, { border: C.line });
   // header: PAPER badge, lane, time
-  const bw = c.measure('mono11', 'PAPER', 1.6) + 22;
-  c.rect(44, 42, bw, 24, 12, C.paper);
-  c.text('mono11', 'PAPER', 44 + 11, 47, C.paperInk, { spacing: 1.6 });
-  let x = 44 + bw + 16;
-  if (lane) { c.circle(x + 4, 54, 4.5, C.lane[lane] || C.ink3); x += 16; x += c.text('mono11', (LANE[lane] || lane).toUpperCase() + ' LANE', x, 47, C.ink2, { spacing: 1.6 }) + 14; }
-  if (label) c.text('mono11', label.toUpperCase(), x, 47, C.ink3, { spacing: 1.6 });
-  c.text('mono11', stamp(at), w - 44, 47, C.ink3, { spacing: 1.2, align: 'right' });
+  const F = w < 900 ? 'mono13' : 'mono11', L = w < 900 ? IN : 44, bw = c.measure(F, 'PAPER', 1.6) + 22;
+  c.rect(L, 40, bw, 28, 14, C.paper);
+  c.text(F, 'PAPER', L + 11, w < 900 ? 45 : 47, C.paperInk, { spacing: 1.6 });
+  let x = L + bw + 16;
+  if (lane) { c.circle(x + 4, 54, 4.5, C.lane[lane] || C.ink3); x += 16; x += c.text(F, (LANE[lane] || lane).toUpperCase() + (w < 900 ? '' : ' LANE'), x, w < 900 ? 45 : 47, C.ink2, { spacing: 1.6 }) + 14; }
+  if (label) c.text(F, label.toUpperCase(), x, w < 900 ? 45 : 47, C.ink3, { spacing: 1.6 });
+  c.text(F, stamp(at), w - L, w < 900 ? 45 : 47, C.ink3, { spacing: 1, align: 'right' });
   return c;
 }
-function footer(c, text) { c.text('mono11', text.toUpperCase(), 44, c.h - 52, C.ink3, { spacing: 1.4, max: c.w - 88 }); }
+function footer(c, text) { const L = c.w < 900 ? IN : 44; c.text('mono11', text.toUpperCase(), L, c.h - 52, C.ink3, { spacing: 1, max: c.w - L * 2 }); }
+const stats = (c, y, list) => list.forEach(([l, v, k], i) => { const x = IN + (i % 3) * (IW / 3), top = y + Math.floor(i / 3) * 62; c.text('mono13', l.toUpperCase(), x, top, C.ink3, { spacing: 1.2 }); c.text('bold22', v, x, top + 21, k || C.ink, { max: (i === list.length - 1 && i % 3 === 0 ? IW : IW / 3) - 10 }); });
 // Stop · entry · target rail, like the Positions tab.
 function rail(c, x, y, w, { stopPct, tpPct, nowPct }) {
   const lo = -stopPct * 1.25, hi = tpPct * 1.25, at = v => x + clamp((v - lo) / (hi - lo), 0, 1) * w;
   c.rect(x, y, at(0) - x, 6, 3, '#f3c9cf'); c.rect(at(0), y, x + w - at(0), 6, 3, '#c5e9db');
   c.rect(at(-stopPct) - 1, y - 7, 2, 20, 1, C.down); c.rect(at(0) - 1, y - 7, 2, 20, 1, C.ink3); c.rect(at(tpPct) - 1, y - 7, 2, 20, 1, C.up);
   if (nowPct != null) { c.circle(at(nowPct), y + 3, 10, '#ffffff'); c.circle(at(nowPct), y + 3, 7.5, nowPct >= 0 ? C.up : C.down); }
-  c.text('mono11', 'STOP ' + pct(-stopPct, 0), at(-stopPct), y + 22, C.down, { spacing: 1, align: 'center' });
-  c.text('mono11', 'ENTRY', at(0), y + 22, C.ink3, { spacing: 1, align: 'center' });
-  c.text('mono11', 'TARGET ' + pct(tpPct, 0), at(tpPct), y + 22, C.up, { spacing: 1, align: 'center' });
+  c.text('mono13', 'STOP ' + pct(-stopPct, 0), at(-stopPct), y + 22, C.down, { align: 'center' });
+  c.text('mono13', 'ENTRY', at(0), y + 22, C.ink3, { spacing: 1, align: 'center' });
+  c.text('mono13', 'TARGET ' + pct(tpPct, 0), at(tpPct), y + 22, C.up, { align: 'center' });
 }
-function stat(c, x, y, label, value, color = C.ink) { c.text('mono11', label.toUpperCase(), x, y, C.ink3, { spacing: 1.4 }); c.text('bold22', value, x, y + 20, color); }
 
 /* ---------- the cards ---------- */
 // side: buy | partial | sell. p: position row, extra: { fill, usd, pnl, reason, setup, score, s(settings) }
 export function tradeCard(side, p, e) {
-  const W = 900, H = 440, c = frame(W, H, p.lane, e.at || Date.now(), null);
-  const word = side === 'buy' ? 'BOUGHT' : side === 'partial' ? 'TOOK PROFIT' : 'SOLD';
-  const wc = side === 'buy' ? C.amb : side === 'partial' ? C.up : (e.pnl >= 0 ? C.up : C.down);
-  const tw = c.measure('mono13', word, 2) + 24;
-  c.rect(44, 92, tw, 28, 8, side === 'buy' ? C.ambSoft : side === 'partial' || e.pnl >= 0 ? C.upSoft : C.downSoft);
-  c.text('mono13', word, 56, 98, wc, { spacing: 2 });
-  c.text('bold64', c.fit('bold64', p.symbol || '?', 470), 44, 132, C.ink);
-  if (p.token) c.text('mono11', c.fit('mono11', (p.chain ? p.chain.toUpperCase() + '  ' : '') + 'CA ' + p.token, 520, 1), 44, 206, C.ink2, { spacing: 1 });
-  if (side === 'buy') {
-    c.text('bold44', money(e.usd), W - 44, 140, C.ink, { align: 'right' });
-    c.text('sans16', 'paper position', W - 44, 196, C.ink3, { align: 'right' });
-    stat(c, 44, 236, 'Entry cap', short(p.entry_mcap)); stat(c, 230, 236, 'Liquidity', short(p.entry_liq)); stat(c, 416, 236, 'Setup', e.setup || '--'); stat(c, 602, 236, 'Score', e.score != null ? String(Math.round(e.score)) : '--');
-    rail(c, 60, 318, W - 120, { stopPct: e.s.stopLossPct, tpPct: e.s.tp1Pct, nowPct: 0 });
-  } else {
-    const ppct = side === 'partial' ? (e.fill / p.entry_price - 1) * 100 : (p.proceeds_usd / p.cost_usd - 1) * 100;
-    const big = side === 'partial' ? '+' + money(e.usd) : signed(e.pnl);
-    c.text('bold64', big, W - 44, 126, wc, { align: 'right' });
-    c.text('bold22', side === 'partial' ? 'back · price ' + pct(ppct) : pct(ppct), W - 44, 202, wc, { align: 'right' });
-    stat(c, 44, 236, 'In', money(p.cost_usd)); stat(c, 230, 236, side === 'partial' ? 'Sold' : 'Out', side === 'partial' ? Math.round(e.fraction * 100) + '%' : money(p.proceeds_usd));
-    stat(c, 416, 236, 'Held', dur((e.at || Date.now()) - p.opened_at)); stat(c, 602, 236, 'Exit', e.reasonText || '--', side === 'partial' ? C.up : C.ink);
-    rail(c, 60, 318, W - 120, { stopPct: e.s.stopLossPct, tpPct: e.s.tp1Pct, nowPct: ppct });
-  }
-  footer(c, 'Simulated paper trade · fees, price impact and slippage included');
+  const W = SW, H = 470, R = W - IN, c = frame(W, H, p.lane, e.at || Date.now(), null);
+  const word = side === 'buy' ? 'BOUGHT' : side === 'partial' ? 'TOOK PROFIT' : 'SOLD', good = side === 'partial' || e.pnl >= 0;
+  const wc = side === 'buy' ? C.amb : good ? C.up : C.down, tw = c.measure('mono13', word, 2) + 24;
+  c.rect(IN, 86, tw, 28, 8, side === 'buy' ? C.ambSoft : good ? C.upSoft : C.downSoft);
+  c.text('mono13', word, IN + 12, 92, wc, { spacing: 2 });
+  const ppct = side === 'buy' ? null : side === 'partial' ? (e.fill / p.entry_price - 1) * 100 : (p.proceeds_usd / p.cost_usd - 1) * 100;
+  const big = side === 'buy' ? money(e.usd) : side === 'partial' ? '+' + money(e.usd) : signed(e.pnl), bw = c.measure('bold44', big);
+  c.text('bold44', coinLabel(p), IN, 122, C.ink, { max: IW - bw - 20 });
+  c.text('bold44', big, R, 122, side === 'buy' ? C.ink : wc, { align: 'right' });
+  c.text('sans16', side === 'buy' ? 'paper position' : side === 'partial' ? 'back · price ' + pct(ppct) : pct(ppct), R, 176, side === 'buy' ? C.ink3 : wc, { align: 'right' });
+  stats(c, 216, side === 'buy' ? [['Entry cap', short(p.entry_mcap)], ['Liquidity', short(p.entry_liq)], ['Score', e.score != null ? String(Math.round(e.score)) : '--'], ['Setup', e.setup || '--']]
+    : [['In', money(p.cost_usd)], side === 'partial' ? ['Sold', Math.round(e.fraction * 100) + '%'] : ['Out', money(p.proceeds_usd)], ['Held', dur((e.at || Date.now()) - p.opened_at)], ['Exit', e.reasonText || '--', side === 'partial' ? C.up : C.ink]]);
+  rail(c, IN + 22, 356, IW - 44, { stopPct: e.s.stopLossPct, tpPct: e.s.tp1Pct, nowPct: ppct ?? 0 });
+  footer(c, 'Simulated paper trade · fees and slippage included');
   return c.png();
 }
 
 // One position, laid out like the Positions tab in HQ. p: positionOut() row, s: settings.
 const price = n => n == null || !isFinite(n) ? '--' : n >= 1 ? '$' + n.toFixed(4) : '$' + n.toPrecision(4);
 export function positionCard(p, s, now = Date.now()) {
-  const W = 900, H = 560, open = p.status === 'open', c = frame(W, H, p.lane, now, open ? null : 'Closed');
-  const col = p.pnl >= 0 ? C.up : C.down;
-  const w = c.text('bold44', c.fit('bold44', p.symbol || '?', 520), 44, 84, C.ink);
-  if (p.name && p.name.toLowerCase() !== String(p.symbol).toLowerCase() && w < 480) c.text('sans16', p.name, 44 + w + 14, 106, C.ink3, { max: W - 102 - w });
-  const pw = c.text('bold44', signed(p.pnl), 44, 138, col);
-  c.text('bold22', pct(p.pnlPct), 44 + pw + 14, 158, col);
+  const W = SW, H = 540, open = p.status === 'open', c = frame(W, H, p.lane, now, open ? null : 'Closed');
+  const col = p.pnl >= 0 ? C.up : C.down, label = coinLabel(p);
+  const w = c.text('bold44', label, IN, 78, C.ink, { max: IW });
+  if (p.name && p.name.toLowerCase() !== label.toLowerCase() && w < IW * 0.6) c.text('sans16', p.name, IN + w + 14, 102, C.ink3, { max: IW - w - 14 });
+  const pw = c.text('bold44', signed(p.pnl), IN, 130, col);
+  c.text('bold22', pct(p.pnlPct), IN + pw + 14, 150, col);
   // stop, entry and target on the same scale as HQ
-  const x = 44, y = 220, rw = W - 88, target = p.entry_price * (1 + s.tp1Pct / 100);
+  const x = IN, y = 208, rw = IW, target = p.entry_price * (1 + s.tp1Pct / 100);
   const lo = p.entry_price * (1 - s.stopLossPct / 100), hi = target * (p.tp1_done ? 1.6 : 1);
   const at = v => x + clamp((v - lo) / (hi - lo), 0, 1) * rw, e = at(p.entry_price);
   c.rect(x, y, e - x, 6, 3, '#f3c9cf'); c.rect(e, y, x + rw - e, 6, 3, '#c5e9db');
@@ -204,16 +214,15 @@ export function positionCard(p, s, now = Date.now()) {
   if (!p.tp1_done) c.rect(at(target) - 1, y - 8, 2, 22, 1, C.up);
   const dot = clamp(at(p.last_price || p.entry_price), x + 9, x + rw - 9); c.circle(dot, y + 3, 11, '#ffffff'); c.circle(dot, y + 3, 8, C.ink);
   c.text('mono13', 'stop ' + price(p.stop_price), x, y + 24, C.ink2); c.text('mono13', 'entry ' + price(p.entry_price), W / 2, y + 24, C.ink2, { align: 'center' });
-  c.text('mono13', p.tp1_done ? 'trailing' : 'target ' + price(target), W - 44, y + 24, C.ink2, { align: 'right' });
+  c.text('mono13', p.tp1_done ? 'trailing' : 'target ' + price(target), W - IN, y + 24, C.ink2, { align: 'right' });
   const peak = (p.peak_price / p.entry_price - 1) * 100;
-  [['In', money(p.cost_usd)], [open ? 'Worth now' : 'Out', money(p.value + p.proceeds_usd)], ['Held', dur((p.closed_at || now) - p.opened_at)],
+  stats(c, 266, [['In', money(p.cost_usd)], [open ? 'Worth now' : 'Out', money(p.value + p.proceeds_usd)], ['Held', dur((p.closed_at || now) - p.opened_at)],
     ['Entry cap', short(p.entry_mcap)], [open ? 'Cap now' : 'Last cap', short(p.last_mcap)], ['Peak', pct(peak), C.up],
-    ['Setup', p.setup || '--'], ['Score', String(p.score ?? '--')], ['Liquidity', short(p.last_liq)]]
-    .forEach(([l, v, k], i) => stat(c, 44 + (i % 3) * 280, 280 + Math.floor(i / 3) * 62, l, v, k));
+    ['Setup', p.setup || '--'], ['Score', String(p.score ?? '--')], ['Liquidity', short(p.last_liq)]]);
   const note = !open ? 'Sold: ' + (p.exitText || 'closed') + '.' : p.tp1_done ? 'Profit taken on part; the rest rides with a trailing stop.' : null;
-  if (note) c.text('sans16', note, 44, 470, C.ink2, { max: W - 88 });
+  if (note) c.text('sans16', note, IN, 452, C.ink2, { max: IW });
   const age = p.last_seen ? Math.max(0, Math.round((now - p.last_seen) / 1000)) : null;
-  footer(c, 'Simulated paper trade · ' + (!open ? 'final result' : age == null ? 'no price yet, showing entry' : 'price from ' + (age < 90 ? age + 's' : dur(age * 1000)) + ' ago'));
+  footer(c, 'Paper trade · ' + (!open ? 'final result' : age == null ? 'no price yet, showing entry' : 'price from ' + (age < 90 ? age + 's' : dur(age * 1000)) + ' ago'));
   return c.png();
 }
 
@@ -258,7 +267,7 @@ export function dailyCard({ at, lanes, series, title = 'Daily P&L', note, span =
 // The Analyst's reasoning, step by step, for a BUY signal.
 export function signalCard(d, steps) {
   const W = 900, H = 120 + 70 + steps.length * 46 + 70, c = frame(W, H, null, d.at, 'Buy signal');
-  c.text('bold44', c.fit('bold44', d.symbol || '?', 440), 44, 92, C.ink);
+  c.text('bold44', c.fit('bold44', coinLabel(d), 440), 44, 92, C.ink);
   c.text('bold44', String(Math.round(d.score)), W - 44, 92, C.up, { align: 'right' });
   c.text('mono11', 'SCORE', W - 44 - c.measure('bold44', String(Math.round(d.score))) - 12, 112, C.ink3, { spacing: 1.4, align: 'right' });
   c.text('sans16', `${short(d.mcap)} market cap · ${d.setup || 'no'} setup`, 44, 148, C.ink2);
@@ -272,3 +281,92 @@ export function signalCard(d, steps) {
   footer(c, 'Paper desk analysis · not financial advice');
   return c.png();
 }
+
+/* ---------- sheets: every other message, in HQ's report layout ----------
+   640 wide, so text stays readable on a phone. A long sheet becomes several pictures, because Discord shrinks tall ones.
+   Blocks: { head } { text, color, font } { list } { facts: [[label, value, color]] } { rows: [[left, right, color, note]] }
+   { steps: [{ state, name, text }] } { bars: [[value or null]] } { report: { logo, score, name, label, rug } } { rule } */
+const PAGE = 560;
+const TONE = { ok: C.up, fail: C.down, warn: '#b07a00', wait: '#b07a00' };
+const RUG = { pass: ['#e9f6f0', '#0a6b4c'], caution: ['#fff4e0', '#8a5300'], fail: ['#fde9ec', '#a3203a'], unverified: ['#eef1f6', '#44536a'] };
+const ruler = new Card(1, 1);
+export function wrap(font, text, max, lines = 99) {
+  const out = []; let line = '';
+  const push = w => { while (ruler.measure(font, w) > max) { let n = w.length - 1; while (n > 1 && ruler.measure(font, w.slice(0, n)) > max) n--; out.push(w.slice(0, n)); w = w.slice(n); } line = w; };
+  for (const w of clean(text).split(/\s+/).filter(Boolean)) { const next = line ? line + ' ' + w : w; if (ruler.measure(font, next) <= max) line = next; else { if (line) out.push(line); push(w); } }
+  if (line) out.push(line);
+  if (out.length > lines) { out.length = lines; out[lines - 1] = ruler.fit(font, out[lines - 1] + ' …………', max).replace(/[ …]+$/, '…'); }
+  return out;
+}
+const LINE = { sans14: 20, sans16: 23, sans20: 28, bold16: 23, bold22: 30 };
+// Each block becomes pieces { h, draw(card, top) } that are never cut in half.
+function pieces(b) {
+  const para = (font, text, color, x, max, lines) => { const L = wrap(font, text, max, lines), lh = LINE[font]; return { h: L.length * lh, draw: (c, y) => L.forEach((t, i) => c.text(font, t, x, y + i * lh, color)) }; };
+  if (b.rule) return [{ h: 9, draw: (c, y) => c.rect(IN, y + 4, IW, 1, 0, C.line) }];
+  if (b.head) return [{ h: 32, keep: true, draw: (c, y) => c.text('bold22', b.head, IN, y + 2, C.ink, { max: IW }) }];
+  if (b.text) return [para(b.font || 'sans20', b.text, b.color || C.ink2, IN, IW, b.lines)];
+  if (b.list) return b.list.map(t => { const p = para('sans20', t, C.ink2, IN + 22, IW - 22, 3); return { h: p.h + 4, draw: (c, y) => { c.circle(IN + 7, y + 13, 3.5, C.ink2); p.draw(c, y); } }; });
+  if (b.facts) {
+    const out = [], n = b.cols || 2;
+    for (let i = 0; i < b.facts.length; i += n) out.push({ h: 60, draw: (c, y) => b.facts.slice(i, i + n).forEach(([k, v, col], j) => {
+      const x = IN + j * (IW / n + (n === 2 ? 8 : 0)), max = IW / n - 8; c.text('mono13', String(k).toUpperCase(), x, y, C.ink3, { spacing: 1.4, max });
+      const font = ruler.measure('bold22', v) <= max ? 'bold22' : 'bold16'; c.text(font, v, x, y + (font === 'bold22' ? 21 : 25), col || C.ink, { max });
+    }) });
+    return out;
+  }
+  if (b.rows) return b.rows.map(([l, r, col, note, dot]) => {
+    const rw = Math.min(IW * 0.6, ruler.measure('bold16', r ?? '')), n = note ? wrap('sans16', note, IW - (dot ? 22 : 0), 2) : [];
+    return { h: 34 + n.length * 22, draw: (c, y) => {
+      c.rect(IN, y, IW, 1, 0, C.line); if (dot) c.circle(IN + 7, y + 19, 6, dot);
+      const x = IN + (dot ? 22 : 0); c.text(b.strong || note ? 'bold16' : 'sans16', l, x, y + 9, C.ink, { max: IN + IW - rw - 14 - x }); c.text('bold16', r ?? '', IN + IW, y + 9, col || C.ink, { align: 'right', max: IW * 0.6 });
+      n.forEach((t, i) => c.text('sans16', t, x, y + 32 + i * 22, C.ink2));
+    } };
+  });
+  if (b.steps) return b.steps.map((s, i) => {
+    const L = wrap('sans16', s.text || '--', IW - 40, 4), col = TONE[s.state] || C.ink3;
+    const h = 28 + L.length * 22 + 14;
+    return { h, draw: (c, y) => { if (i < b.steps.length - 1) c.rect(IN + 12.5, y + 26, 1, h - 26, 0, '#bbcce4'); c.rect(IN, y, 26, 26, 13, '#ffffff', { border: col }); c.text('mono13', String((b.from || 0) + i + 1), IN + 13, y + 5, col, { align: 'center' }); c.text('bold16', s.name, IN + 40, y + 2, C.ink, { max: IW - 40 }); L.forEach((t, k) => c.text('sans16', t, IN + 40, y + 26 + k * 22, C.ink2)); } };
+  });
+  if (b.bars) return [{ h: 130, draw: (c, y) => { const max = Math.max(1, ...b.bars.map(v => v || 0)), w = IW / b.bars.length; b.bars.forEach((v, i) => { const h = v == null ? 2 : Math.max(2, v / max * 116); c.rect(IN + i * w, y + 118 - h, Math.max(2, w - 4), h, Math.min(3, h / 2), v == null ? '#c2c8d0' : '#387bcc'); }); } }];
+  if (b.report) {
+    const { logo, score, name, label, rug } = b.report, [soft, dark] = RUG[String(rug).toLowerCase()] || RUG.unverified;
+    return [{ h: 104, draw: (c, y) => {
+      let x = IN;
+      if (logo) { c.circle(x + 38, y + 46, 40, '#dfe8f4'); c.circle(x + 38, y + 46, 38, '#ffffff'); c.picture(logo, x + 3, y + 11, 70); x += 92; }
+      const s = String(score), sw = c.measure('bold44', s) + c.measure('sans20', '/10') + 36, pill = rug === 'Fail' ? '#fde9ec' : rug === 'Pass' ? '#e9f6f0' : '#eef4fc', ink = rug === 'Fail' ? '#a3203a' : rug === 'Pass' ? '#0a5a41' : C.ink;
+      c.rect(x, y + 10, sw, 72, 18, pill); c.text('bold44', s, x + 16, y + 17, ink); c.text('sans20', '/10', x + sw - 16, y + 36, C.ink3, { align: 'right' }); x += sw + 20;
+      const max = IN + IW - x;
+      c.text('sans16', 'Score · ' + name, x, y, C.ink3, { max }); c.text(ruler.measure('bold30', label) <= max ? 'bold30' : 'bold22', label, x, y + 24, C.ink, { max });
+      const cw = c.measure('sans16', 'Rug check · ') + c.measure('bold16', rug) + 26; c.rect(x, y + 66, cw, 30, 15, soft); c.text('sans16', 'Rug check · ', x + 13, y + 70, dark); c.text('bold16', rug, x + cw - 13, y + 70, dark, { align: 'right' });
+    } }];
+  }
+  return [];
+}
+export function sheet({ kicker, title, tag, side, sideColor, sub, blocks = [], foot, at = Date.now() }) {
+  const T = title ? wrap('bold30', title, IW - (side ? Math.min(230, ruler.measure('bold30', side)) + 16 : 0), 2) : [], U = sub ? wrap('sans16', sub, IW, 3) : [];
+  const headH = 74 + (T.length ? T.length * 38 + 4 : 0) + (U.length ? U.length * 23 + 6 : 0), tail = foot ? 52 : 30;
+  const all = blocks.filter(Boolean).flatMap(b => pieces(b).map((p, i, a) => ({ ...p, gap: i === a.length - 1 ? 12 : 0 })));
+  const pages = [[]]; let y = headH;
+  all.forEach((p, i) => {
+    const need = p.h + (p.keep && all[i + 1] ? all[i + 1].h : 0);
+    // A few leftover lines stay on this card: a nearly empty last card looks broken.
+    const rest = all.slice(i).reduce((n, q) => n + q.h + q.gap, 0);
+    if (pages.at(-1).length && y + need + tail > PAGE && y + rest + tail > PAGE + 130) { pages.push([]); y = 74; }
+    pages.at(-1).push([y, p]); y += p.h + p.gap;
+  });
+  return pages.map((page, n) => {
+    const last = page.at(-1), H = Math.round(Math.max(150, (last ? last[0] + last[1].h : headH) + tail + 6)), c = new Card(SW, H);
+    c.gradient(C.bg1, C.bg2); c.rect(12, 12, SW - 24, H - 24, 22, C.card, { border: C.line });
+    const right = pages.length > 1 ? `${n + 1} OF ${pages.length}` : stamp(at), rw = c.measure('mono13', right, 1);
+    c.text('mono13', right, SW - IN, 36, C.ink3, { spacing: 1, align: 'right' });
+    c.text('mono13', String(n ? title || kicker : kicker || '').toUpperCase(), IN, 36, C.ink3, { spacing: 1.4, max: IW - rw - 20 });
+    if (!n) {
+      T.forEach((t, i) => { const w = c.text('bold30', t, IN, 66 + i * 38, C.ink); if (tag && i === T.length - 1) { const tw = c.measure('mono13', tag[0], 1.6) + 22, x = Math.min(IN + w + 12, SW - IN - tw); c.rect(x, 71 + i * 38, tw, 27, 8, tag[1] === 'ok' ? C.upSoft : tag[1] === 'fail' ? C.downSoft : C.ambSoft); c.text('mono13', tag[0], x + 11, 76 + i * 38, tag[1] === 'ok' ? C.up : tag[1] === 'fail' ? C.down : C.amb, { spacing: 1.6 }); } }); if (side) c.text('bold30', side, SW - IN, 66, sideColor || C.ink, { align: 'right', max: 230 });
+      U.forEach((t, i) => c.text('sans16', t, IN, 72 + T.length * 38 + i * 23, C.ink2));
+    }
+    for (const [top, p] of page) p.draw(c, top);
+    if (foot) c.text('mono11', foot.toUpperCase(), IN, H - 44, C.ink3, { spacing: 1, max: IW });
+    return c.png();
+  });
+}
+export const colors = C, sinceText = ms => dur(Math.max(0, ms));
