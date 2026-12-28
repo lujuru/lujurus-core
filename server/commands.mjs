@@ -160,35 +160,72 @@ export function answer(i, owner = kv.get('ping-user', null)) {
   return no('That button or command is no longer in use.');
 }
 
-async function fill(i, message) {
-  const { png, ...body } = message, fd = new FormData();
-  fd.append('payload_json', JSON.stringify({ ...body, allowed_mentions: { parse: [] }, attachments: png ? [{ id: 0, filename: 'position.png' }] : [] }));
-  if (png) fd.append('files[0]', new Blob([png], { type: 'image/png' }), 'position.png');
-  const r = await fetch(`${API}/webhooks/${i.application_id}/${i.token}/messages/@original`, { method: 'PATCH', body: fd, signal: AbortSignal.timeout(15000) });
-  if (!r.ok) throw new Error(`Discord said ${r.status} ${clip(await r.text().catch(() => ''), 200)}`);
+// Discord turns away calls without a proper bot User-Agent.
+const HEADERS = { 'User-Agent': 'DiscordBot (https://github.com/lujuru/lujurus-core, 1.0)' };
+const wait = ms => new Promise(r => setTimeout(r, ms));
+async function fill(i, message, tries = 4) {
+  const { png, ...body } = message, json = JSON.stringify({ ...body, allowed_mentions: { parse: [] }, attachments: png ? [{ id: 0, filename: 'position.png' }] : [] });
+  for (let n = 1; ; n++) {
+    let send = json, headers = { ...HEADERS, 'Content-Type': 'application/json' };
+    if (png) { send = new FormData(); send.append('payload_json', json); send.append('files[0]', new Blob([png], { type: 'image/png' }), 'position.png'); headers = HEADERS; }
+    let error, again = true, pause = 500 * 2 ** n;
+    try {
+      const r = await fetch(`${API}/webhooks/${i.application_id}/${i.token}/messages/@original`, { method: 'PATCH', headers, body: send, signal: AbortSignal.timeout(15000) });
+      if (r.ok) return;
+      const text = await r.text().catch(() => '');
+      error = new Error(`Discord said ${r.status} ${clip(text, 200)}`);
+      // 404: Discord has not registered the first answer yet. 429: asked to wait.
+      again = r.status === 404 || r.status === 429 || r.status >= 500;
+      if (r.status === 429) pause = Math.min(10e3, (+parse(text, {})?.retry_after || 1) * 1000 + 200);
+    } catch (e) { error = new Error('Discord did not answer: ' + (e.cause?.code || e.message)); }
+    if (!again || n >= tries) throw error;
+    await wait(pause);
+  }
 }
+const noPicture = ({ png, ...m }) => ({ ...m, embeds: m.embeds?.map(({ image, ...e }) => e) });
 
+// Unfinished answers are written down first, so one cut off by a restart is finished after it. Discord allows 15 minutes.
+const FRESH = 14 * 60e3, pending = () => kv.get('commands-pending', []).filter(x => Date.now() - x.at < FRESH);
+const forget = i => kv.set('commands-pending', pending().filter(x => x.i.token !== i.token));
+async function finish(i) {
+  const { now, then } = answer(i);
+  if (!then) return forget(i);
+  let problem = null;
+  try {
+    const m = await then();
+    try { await fill(i, m); }
+    catch (e) { problem = e; if (m.png) await fill(i, noPicture(m)); else throw e; }
+  } catch (e) {
+    problem = e;
+    // A failed button keeps the message it was on; a failed command says so.
+    if (now.type === 5) await fill(i, { content: 'The trade bot could not load that. Try again in a minute.' }, 1).catch(() => {});
+  }
+  forget(i);
+  if (problem) { console.error('command failed:', problem.message); notify('🔴 A command had trouble', clip(plain(problem.message), 500)); }
+}
+export const finishPending = () => Promise.all(pending().map(x => finish(x.i)));
+
+let slowTold = 0;
 export async function interactions(req, res) {
   const send = (code, o) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
   if (req.method !== 'POST') return send(405, { error: 'POST only' });
   const parts = []; let size = 0;
   for await (const c of req) { parts.push(c); if ((size += c.length) > 262144) return send(413, { error: 'Too large' }); }
   const raw = Buffer.concat(parts);
+  publicKey ||= kv.get('discord-key', null);   // kept from the last run, so commands work right after a restart
   if (!signedByDiscord(publicKey, req.headers['x-signature-ed25519'], req.headers['x-signature-timestamp'], raw)) return send(401, { error: 'Bad signature' });
   let i; try { i = JSON.parse(raw); } catch { return send(400, { error: 'Bad JSON' }); }
   const { now, then } = answer(i);
+  if (then) kv.set('commands-pending', [...pending(), { at: Date.now(), i: { type: i.type, token: i.token, application_id: i.application_id, data: i.data, member: { user: { id: i.member?.user?.id || i.user?.id } } } }].slice(-20));
   send(200, now);
-  if (!then) return;
-  try { await fill(i, await then()); }
-  catch (e) {
-    console.error('command failed:', e.message);
-    // A failed button keeps the message it was on; a failed command says so.
-    if (now.type === 5) await fill(i, { content: 'The trade bot could not load that. Try again in a minute.' }).catch(() => {});
-  }
+  // Discord gives up after 3 seconds. Its clock is in the signature, so a late answer can be measured and reported.
+  const late = Date.now() / 1000 - +req.headers['x-signature-timestamp'];
+  if (late > 2.5) { console.error('slow command answer:', late.toFixed(1), 's'); if (Date.now() - slowTold > 30 * 60e3) { slowTold = Date.now(); notify('🔴 The server is answering slowly', `A command took about ${Math.round(late)} seconds to reach an answer. Discord allows 3.`); } }
+  if (then) { await wait(250); await finish(i); }
 }
 
 /* ---------- telling Discord about the commands ---------- */
-export async function register({ token, alertId, url, request, onKey = k => { publicKey = k; } }) {
+export async function register({ token, alertId, url, request, onKey = k => { publicKey = k; kv.set('discord-key', k); } }) {
   const call = caller(token, request, 'Discord refused access');
   const app = await call('GET', '/applications/@me');
   onKey(app.verify_key);
@@ -219,8 +256,9 @@ export function startCommands() {
     } catch (e) {
       console.error('commands', e.message);
       if (!e.transient && e.name !== 'TimeoutError' && e.name !== 'TypeError' && told !== e.message) { told = e.message; notify('🔴 Commands are not set up yet', `${e.message}\nIt tries again every 10 minutes.`); }
-      setTimeout(go, 10 * 60e3).unref();
+      setTimeout(go, told === e.message ? 10 * 60e3 : 60e3).unref();
     }
   };
-  setTimeout(go, 15e3).unref();
+  setTimeout(go, 2e3).unref();
+  setTimeout(() => finishPending().catch(e => console.error('commands', e.message)), 5e3).unref();
 }

@@ -64,6 +64,7 @@ test('end to end: signed calls are answered, forged and old ones are refused', a
   const post = (o, t = Math.floor(Date.now() / 1000), key = privateKey) => { const b = JSON.stringify(o); return real(`http://127.0.0.1:${srv.address().port}`, { method: 'POST', body: b, headers: { 'X-Signature-Timestamp': String(t), 'X-Signature-Ed25519': crypto.sign(null, Buffer.from(t + b), key).toString('hex') } }); };
   try {
     assert.deepEqual(await (await post({ type: 1 })).json(), { type: 1 });
+    assert.equal(kv.get('discord-key'), hex, 'kept, so commands work right after a restart');
     assert.equal((await post({ type: 1 }, 1000)).status, 401);
     assert.equal((await post({ type: 1 }, undefined, crypto.generateKeyPairSync('ed25519').privateKey)).status, 401);
     assert.equal((await real(`http://127.0.0.1:${srv.address().port}`, { method: 'POST', body: '{}' })).status, 401);
@@ -99,5 +100,19 @@ test('/coin explains the closest call, a refusal at the basics, or the rules for
     put('REJECT', 0); put('WATCH', 55);
     const m = await ask(' ' + A + ' ');
     assert.match(m.title, /SKY · WATCH/); assert.match(m.description, /Checked 2 times.*0 buy signals.*best score/); assert.match(m.fields[0].value, /Too thin/);
+  } finally { globalThis.fetch = real; }
+});
+test('an answer Discord refuses is tried again, then sent without the picture, and never left hanging', async () => {
+  kv.set('ping-user', '77');
+  const real = globalThis.fetch, seen = []; let plan = [];
+  globalThis.fetch = async (u, o) => { const pic = o.body instanceof FormData; seen.push([pic, o.headers['User-Agent'], pic ? JSON.parse(o.body.get('payload_json')) : JSON.parse(o.body)]); const code = plan.shift() ?? 200; if (code === 0) throw new Error('down'); return new Response('{"retry_after":0.01}', { status: code }); };
+  const hold = () => kv.set('commands-pending', [{ at: Date.now(), i: { type: 2, token: 't', application_id: '5', data: { name: 'positions' }, member: { user: { id: '77' } } } }]);
+  const go = async codes => { seen.length = 0; plan = codes; hold(); await c.finishPending(); assert.deepEqual(kv.get('commands-pending'), []); return seen.map(x => x[0]); };
+  try {
+    assert.deepEqual(await go([200]), [true]); assert.match(seen[0][1], /^DiscordBot \(https/);
+    assert.deepEqual(await go([404, 429, 200]), [true, true, true]);
+    assert.deepEqual(await go([400, 200]), [true, false]); assert.equal(seen[1][2].embeds[0].image, undefined); assert.ok(seen[1][2].embeds[0].description);
+    assert.deepEqual(await go([400, 400, 200]), [true, false, false]); assert.match(seen[2][2].content, /could not load/);
+    kv.set('commands-pending', [{ at: Date.now() - 20 * 60e3, i: { token: 'old' } }]); seen.length = 0; await c.finishPending(); assert.equal(seen.length, 0);
   } finally { globalThis.fetch = real; }
 });

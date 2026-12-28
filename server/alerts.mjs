@@ -58,7 +58,7 @@ const capacity = 40;
 function enqueue(job, first = false) {
   if (queue.length >= capacity) return false;
   if (first) queue.splice(busy ? 1 : 0, 0, job); else queue.push(job);   // place 0 is being sent
-  pump().catch(e => me.fail(e, 'Alert queue interrupted'));
+  pump().catch(e => me?.fail(e, 'Alert queue interrupted'));
   return true;
 }
 async function pump() {
@@ -66,7 +66,7 @@ async function pump() {
   try {
     while (queue.length) {
       const job = queue[0];
-      try { const { msg, png, filename, to } = await job(); await send(msg, png, filename, to); queue.shift(); me.done(`Sent ${filename}`); }
+      try { const { msg, png, filename, to } = await job(); await send(msg, png, filename, to); queue.shift(); me?.done(`Sent ${filename}`); }
       catch (e) {
         if (e.wait || e.transient) {
           job.retries = (job.retries || 0) + 1;
@@ -75,7 +75,7 @@ async function pump() {
             continue;
           }
         }
-        queue.shift(); kv.set('alert-error', { at: Date.now(), text: e.message }); me.fail(e, 'Could not post a card to Discord');
+        queue.shift(); kv.set('alert-error', { at: Date.now(), text: e.message }); me?.fail(e, 'Could not post a card to Discord');
       }
       await new Promise(r => setTimeout(r, 1000));
     }
