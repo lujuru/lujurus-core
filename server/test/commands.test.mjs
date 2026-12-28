@@ -75,7 +75,7 @@ test('end to end: signed calls are answered, forged and old ones are refused', a
     assert.equal((await real(`http://127.0.0.1:${srv.address().port}`, { method: 'POST', body: '{}' })).status, 401);
     assert.deepEqual(await (await post({ type: 2, application_id: '5', token: 'tok', data: { name: 'positions' }, member: { user: { id: '77' } } })).json(), { type: 5 });
     for (let n = 0; n < 50 && !filled.length; n++) await new Promise(r => setTimeout(r, 100));
-    assert.match(filled[0][1], /webhooks\/5\/tok\/messages\/@original$/); assert.equal(filled[0][3].type, 'image/png'); assert.equal(filled[0][2].attachments.length, filled[0][2].embeds.length); assert.equal(filled[0][2].flags, undefined);
+    assert.match(filled[0][1], /webhooks\/5\/tok\/messages\/@original$/); assert.equal(filled[0][3].type, 'image/jpeg'); assert.equal(filled[0][2].attachments.length, filled[0][2].embeds.length); assert.equal(filled[0][2].flags, undefined);
   } finally { globalThis.fetch = real; srv.close(); }
 });
 

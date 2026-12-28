@@ -1,7 +1,7 @@
 // Reads a coin picture (PNG or JPEG) for the research card, without packages. Anything unusual returns null, and the card goes without it.
 import zlib from 'node:zlib';
-const MAX = 1024;
-export function readPng(b) {
+const SMALL = 1024;   // coin pictures; art.mjs allows more
+export function readPng(b, MAX = SMALL) {
   try {
     if (b.length < 45 || b.readUInt32BE(0) !== 0x89504e47) return null;
     let w, h, depth, type, pal, trns; const data = [];
@@ -36,7 +36,7 @@ export function readPng(b) {
 // JPEG, ordinary and progressive (DEX Screener sends progressive). Reference: ITU-T T.81.
 const ZIG = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63];
 const COS = Array.from({ length: 8 }, (_, x) => Array.from({ length: 8 }, (_, u) => (u ? 1 : Math.SQRT1_2) * Math.cos((2 * x + 1) * u * Math.PI / 16) / 2));
-export function readJpeg(b) {
+export function readJpeg(b, MAX = SMALL) {
   try {
     if (b[0] !== 0xff || b[1] !== 0xd8) return null;
     const qt = [], dc = [], ac = []; let f = null, every = 0, pos = 2;
@@ -115,4 +115,45 @@ function paint(c, q) {
     for (let x = 0; x < 8; x++) for (let y = 0; y < 8; y++) { let s = 128; for (let v = 0; v < 8; v++) s += tmp[v * 8 + x] * COS[y][v]; c.px[base + y * wide + x] = s; }
   }
 }
-export const readPicture = b => readPng(b) || readJpeg(b);
+export const readPicture = (b, max) => readPng(b, max) || readJpeg(b, max);
+
+/* ---------- writing JPEG ----------
+   A card with a picture behind it is 3 to 5 MB as PNG and Discord takes 10 MB a message. Baseline JPEG, full colour detail, so text stays sharp. */
+const QY = [16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99];
+const QC = [17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99].concat(Array(32).fill(99));
+const DCB = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0], DCV = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+const ACB = [0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125];
+const ACV = [...Buffer.from('01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9fa', 'hex')];
+const codes = (bits, vals) => { const out = []; let code = 0, k = 0; for (let n = 0; n < 16; n++) { for (let i = 0; i < bits[n]; i++) out[vals[k++]] = [code++, n + 1]; code <<= 1; } return out; };
+const HDC = codes(DCB, DCV), HAC = codes(ACB, ACV), CT = Float32Array.from(COS.flat());
+export function writeJpeg(px, W, H, quality = 88) {
+  const sc = quality < 50 ? 5000 / quality : 200 - quality * 2, q = t => t.map(v => Math.max(1, Math.min(255, Math.floor((v * sc + 50) / 100)))), qy = q(QY), qc = q(QC);
+  let out = Buffer.allocUnsafe(W * H + 4096), n = 0, acc = 0, cnt = 0;
+  const byte = v => { if (n + 8 > out.length) { const b = Buffer.allocUnsafe(out.length * 2); out.copy(b, 0, 0, n); out = b; } out[n++] = v; };
+  const word = v => { byte(v >> 8); byte(v & 255); }, bits = (v, len) => { acc = (acc << len) | (v & ((1 << len) - 1)); cnt += len; while (cnt >= 8) { const b = (acc >> (cnt - 8)) & 255; byte(b); if (b === 255) byte(0); cnt -= 8; } acc &= (1 << cnt) - 1; };
+  word(0xffd8); for (const [i, t] of [[0, qy], [1, qc]]) { word(0xffdb); word(67); byte(i); for (let k = 0; k < 64; k++) byte(t[ZIG[k]]); }
+  word(0xffc0); word(17); byte(8); word(H); word(W); byte(3); for (const [i, t] of [[1, 0], [2, 1], [3, 1]]) { byte(i); byte(0x11); byte(t); }
+  for (const [id, b, v] of [[0, DCB, DCV], [16, ACB, ACV]]) { word(0xffc4); word(19 + v.length); byte(id); b.forEach(byte); v.forEach(byte); }
+  word(0xffda); word(12); byte(3); for (const i of [1, 2, 3]) { byte(i); byte(0); } byte(0); byte(63); byte(0);
+  const blk = [new Float32Array(64), new Float32Array(64), new Float32Array(64)], tmp = new Float32Array(64), zz = new Int32Array(64), last = [0, 0, 0], size = v => 32 - Math.clz32(v < 0 ? -v : v);
+  for (let by = 0; by < H; by += 8) for (let bx = 0; bx < W; bx += 8) {
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+      const o = (Math.min(H - 1, by + y) * W + Math.min(W - 1, bx + x)) * 3, R = px[o], G = px[o + 1], B = px[o + 2], k = y * 8 + x;
+      blk[0][k] = 0.299 * R + 0.587 * G + 0.114 * B - 128; blk[1][k] = -0.168736 * R - 0.331264 * G + 0.5 * B; blk[2][k] = 0.5 * R - 0.418688 * G - 0.081312 * B;
+    }
+    for (let c = 0; c < 3; c++) {
+      const b = blk[c], t = c ? qc : qy;
+      for (let y = 0; y < 8; y++) for (let u = 0; u < 8; u++) { let s = 0; for (let x = 0; x < 8; x++) s += b[y * 8 + x] * CT[x * 8 + u]; tmp[y * 8 + u] = s; }
+      for (let v = 0; v < 8; v++) for (let u = 0; u < 8; u++) { let s = 0; for (let y = 0; y < 8; y++) s += tmp[y * 8 + u] * CT[y * 8 + v]; b[v * 8 + u] = s; }
+      let end = 0; for (let k = 0; k < 64; k++) { zz[k] = Math.round(b[ZIG[k]] / t[ZIG[k]]); if (zz[k] && k) end = k; }
+      const d = zz[0] - last[c]; last[c] = zz[0]; let s = size(d); bits(HDC[s][0], HDC[s][1]); if (s) bits(d < 0 ? d + (1 << s) - 1 : d, s);
+      let run = 0; for (let k = 1; k <= end; k++) { const v = zz[k]; if (!v) { run++; continue; } while (run > 15) { bits(HAC[0xf0][0], HAC[0xf0][1]); run -= 16; } s = size(v); const h = HAC[run << 4 | s]; bits(h[0], h[1]); bits(v < 0 ? v + (1 << s) - 1 : v, s); run = 0; }
+      if (end < 63) bits(HAC[0][0], HAC[0][1]);
+    }
+  }
+  if (cnt) bits((1 << (8 - cnt)) - 1, 8 - cnt);
+  word(0xffd9); return out.subarray(0, n);
+}
+// How to send a drawn card: its type and file name.
+export const isJpeg = b => b?.[0] === 0xff && b[1] === 0xd8;
+export const asFile = (b, name) => isJpeg(b) ? { type: 'image/jpeg', name: name.replace(/\.png$/, '.jpg') } : { type: 'image/png', name };

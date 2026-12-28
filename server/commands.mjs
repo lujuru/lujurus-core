@@ -6,6 +6,7 @@
 //   /sold        what coins did after the desk sold them (aftermath.mjs)
 // Discord calls POST /discord/interactions on this server, and every call must carry Discord's signature.
 // Commands only read: nothing here can buy, sell or change a setting.
+import { asFile } from './pictures.mjs';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { db, kv, settings, laneStats, LANES, pairs, CHAINS, OLD_MAX_DAYS, etStamp } from './desk.mjs';
@@ -202,11 +203,11 @@ export function answer(i, owner = kv.get('ping-user', null)) {
 const HEADERS = { 'User-Agent': 'DiscordBot (https://github.com/lujuru/lujurus-core, 1.0)' };
 const wait = ms => new Promise(r => setTimeout(r, ms));
 async function fill(i, message, tries = 4) {
-  const { files = [], alt, color, components = [], content = '' } = message, name = k => `card-${k}.png`;
+  const { files = [], alt, color, components = [], content = '' } = message, name = k => asFile(files[k], `card-${k}.png`).name;
   const json = JSON.stringify({ content, components, allowed_mentions: { parse: [] }, embeds: files.map((_, k) => ({ color, image: { url: 'attachment://' + name(k) } })), attachments: files.map((_, k) => ({ id: k, filename: name(k), description: k ? undefined : clip(alt, 1000) })) });
   for (let n = 1; ; n++) {
     let send = json, headers = { ...HEADERS, 'Content-Type': 'application/json' };
-    if (files.length) { send = new FormData(); send.append('payload_json', json); files.forEach((f, k) => send.append(`files[${k}]`, new Blob([f], { type: 'image/png' }), name(k))); headers = HEADERS; }
+    if (files.length) { send = new FormData(); send.append('payload_json', json); files.forEach((f, k) => send.append(`files[${k}]`, new Blob([f], { type: asFile(f, '').type }), name(k))); headers = HEADERS; }
     let error, again = true, pause = 500 * 2 ** n;
     try {
       const r = await fetch(`${API}/webhooks/${i.application_id}/${i.token}/messages/@original`, { method: 'PATCH', headers, body: send, signal: AbortSignal.timeout(15000) });

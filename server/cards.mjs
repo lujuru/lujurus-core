@@ -1,6 +1,8 @@
 // Alert cards: small PNG images in HQ's look (light studio theme, Schibsted Grotesk and IBM Plex Mono),
 // drawn with plain Node (no packages): a tiny canvas with anti-aliased shapes, pre-rendered glyphs from
 // assets/fonts.bin, and a PNG encoder. Cards never contain links, contract addresses or the HQ name.
+import { writeJpeg } from './pictures.mjs';
+import { paint, pick, theme, maker, hex } from './scene.mjs';
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 import path from 'node:path';
@@ -19,7 +21,7 @@ export const C = {
   lane: { main: '#2f6fdb', runner: '#0c8f86', revival: '#b0457f', early: '#7c5ce0', momentum: '#e07a2c', random: '#8494ab' },
 };
 const rgb = h => { const n = parseInt(h.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; };
-const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v, hexless = h => rgb(h);
 
 // The fonts hold plain Latin letters only: straighten quotes, drop accents and emoji, mark the rest with a question mark.
 export const clean = s => String(s ?? '').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').replace(/↗/g, '').replace(/[\p{Extended_Pictographic}\u200b-\u200f\ufe0f\u{1f1e6}-\u{1f1ff}\u{1f3fb}-\u{1f3ff}]/gu, '').replace(/[À-ɏ]/g, ch => ch.normalize('NFD')[0]).replace(/\s+/g, ' ');
@@ -28,7 +30,7 @@ export const clean = s => String(s ?? '').replace(/[‘’]/g, "'").replace(/[�
 export const coinLabel = p => [p.symbol, p.name].find(x => x && /[A-Za-z0-9]/.test(clean(x)) && !/[^\x20-\x7e·−→•≥…×]/.test(clean(x).trim())) || (p.token ? p.token.slice(0, 6) + '…' : '?');
 
 export class Card {
-  constructor(w, h) { this.w = w; this.h = h; this.W = w * S; this.H = h * S; this.px = new Uint8Array(this.W * this.H * 3).fill(255); }
+  constructor(w, h) { this.down = 0; this.w = w; this.h = h; this.W = w * S; this.H = h * S; this.px = new Uint8Array(this.W * this.H * 3).fill(255); }
   blend(i, c, a) { if (a <= 0) return; if (a > 1) a = 1; const p = this.px, o = i * 3; p[o] += (c[0] - p[o]) * a; p[o + 1] += (c[1] - p[o + 1]) * a; p[o + 2] += (c[2] - p[o + 2]) * a; }
   gradient(c1, c2) {
     const a = rgb(c1), b = rgb(c2);
@@ -37,10 +39,55 @@ export class Card {
       this.px[o] = a[0] + (b[0] - a[0]) * t; this.px[o + 1] = a[1] + (b[1] - a[1]) * t; this.px[o + 2] = a[2] + (b[2] - a[2]) * t;
     }
   }
+  /* ----- the landscape and its frame (John's sample cards, Dec 28; scene.mjs paints it) -----
+     Card colors are named after the light design. On a dark card, tone() swaps each for its dark partner. */
+  tone(h) { return this.swap?.[h] || h; }
+  // top: how far the open landscape reaches. foot: how much landscape shows along the bottom. Between them lies the glass panel.
+  scene(top, foot, panel, choice = pick()) {
+    const T = this.T = theme(choice.hue, choice.dark), m = maker(choice.seed), W = this.w, H = this.h, f = T.foot, dark = T.dark, box = (a, b, c, d) => [a * S, b * S, c * S, d * S];
+    if (dark) this.swap = { [C.ink]: T.text, [C.ink2]: T.textSoft, [C.ink3]: hex(rgb(T.textSoft).map(v => v * 0.86)), [C.line]: T.line, [C.up]: T.up, [C.down]: T.down, [C.amb]: hex(T.edge.map(v => v + (255 - v) * 0.35)), [C.upSoft]: '#12402f', [C.downSoft]: '#4a1f2b', [C.ambSoft]: T.badge, [C.track]: T.badge, '#ffffff': hex(T.panel), '#b07a00': '#ffc95f',
+      '#e9f6f0': '#12402f', '#0a6b4c': '#6ff0bb', '#fff4e0': '#4a3510', '#8a5300': '#ffd58a', '#fde9ec': '#4a1f2b', '#a3203a': '#ffa3ab', '#eef1f6': T.badge, '#44536a': T.textSoft };
+    else this.swap = { [C.ink]: T.ink, [C.ink2]: T.soft, [C.line]: T.line, [C.amb]: T.chipText, [C.ambSoft]: T.chip };
+    this.fill(0, H, T.page, T.page);
+    const cut = dark ? H - 16 : H - foot;   // the light card has an inner sheet that ends above the bottom landscape
+    paint(this, dark ? box(16, H - foot - 12, W - 16, H - 16) : box(10, H - foot - 26, W - 10, H - 10), f, choice.kind, m, { low: true });
+    this.fill(16, H - foot - 12, dark ? T.near : T.skyLow, dark ? f.skyTop : T.skyLow, 16, top - 12);
+    if (dark) for (let y = (H - foot - 12) * S; y < (H - foot + 30) * S; y++) for (let x = 16 * S, t = (y / S - H + foot + 12) / 42, a = 1 - t * t * (3 - 2 * t); x < this.W - 16 * S; x++) this.blend(y * this.W + x, f.skyTop, a);
+    else this.sheetEdge(16, cut, 22);
+    paint(this, box(16, 16, W - 16, top + 14), T, choice.kind, m);
+    this.melt(top - 26, top + 14, dark ? T.near : T.skyLow);
+    this.ring(16, 16, W - 32, (dark ? H - 16 : cut) - 16, 22, T.band, 10, 10, W - 20, dark ? H - 20 : cut - 36);
+    this.ring(10, 10, W - 20, H - 20, 26, T.page, 0, 0, W, H);
+    this.panel(...panel, 20);
+    return T;
+  }
+  // Plain rows from one color to another, between two heights.
+  fill(y0, y1, a, b, x0 = 0, from = y0) { const X0 = x0 * S, X1 = this.W - X0; for (let y = Math.max(0, Math.round(Math.min(from, y1) * S)); y < Math.min(this.H, Math.round(y1 * S)); y++) { const t = clamp((y / S - from) / (y1 - from || 1), 0, 1), c = [0, 1, 2].map(k => a[k] + (b[k] - a[k]) * t); for (let x = X0; x < X1; x++) { const o = (y * this.W + x) * 3, d = ((x * 7 + y * 13) % 5) / 5 - 0.4; this.px[o] = c[0] + d; this.px[o + 1] = c[1] + d; this.px[o + 2] = c[2] + d; } } }
+  melt(y0, y1, color) { for (let y = Math.round(y0 * S); y < y1 * S; y++) { const t = (y / S - y0) / (y1 - y0), a = t * t * (3 - 2 * t); for (let x = 16 * S; x < this.W - 16 * S; x++) this.blend(y * this.W + x, color, a); } }
+  // Colors everything outside a rounded rectangle, inside a larger plain one: the frame and its corners.
+  ring(x, y, w, h, r, color, X, Y, W, H) {
+    for (let py = Math.round(Y * S); py < (Y + H) * S; py++) for (let px = Math.round(X * S); px < (X + W) * S; px++) {
+      const cx = (px + 0.5) / S, cy = (py + 0.5) / S; if (cx > x + r && cx < x + w - r && cy > y && cy < y + h) { px = Math.floor((x + w - r) * S) - 1; continue; }
+      const d = Math.hypot(Math.max(x + r - cx, 0, cx - (x + w - r)), Math.max(y + r - cy, 0, cy - (y + h - r))) - r; this.blend(py * this.W + px, color, clamp(d * S + 0.5, 0, 1));
+    }
+  }
+  // The light card's inner sheet: rounded lower corners over the bottom landscape.
+  sheetEdge(x, y, r) { const c = this.T.skyLow; for (let py = Math.round((y - r - 6) * S); py < y * S; py++) for (let px = x * S; px < this.W - x * S; px++) { const cx = (px + 0.5) / S, cy = (py + 0.5) / S, d = Math.hypot(Math.max(x + r - cx, 0, cx - (this.w - x - r)), Math.max(0, cy - (y - r))) - r; this.blend(py * this.W + px, c, clamp(0.5 - d * S, 0, 1)); } }
+  // Glass: a soft shadow, a slow shift of color, light along the rim.
+  panel(x, y, w, h, r) {
+    const T = this.T, X = x * S, Y = y * S, W = w * S, H = h * S, R = r * S, m = maker(7 + Math.floor(Math.random() * 1e6)), sh = T.dark ? T.page : hexless(T.soft), glow = 26 * S;
+    for (let py = Math.max(0, Math.floor(Y - 20)); py < Math.min(this.H, Y + H + 24); py++) for (let px = Math.max(0, Math.floor(X - 20)); px < Math.min(this.W, X + W + 20); px++) {
+      const cx = px + 0.5, cy = py + 0.5, d = Math.hypot(Math.max(X + R - cx, 0, cx - (X + W - R)), Math.max(Y + R - cy, 0, cy - (Y + H - R))) - R, i = py * this.W + px;
+      if (d > 0.5) { const e = Math.hypot(Math.max(X + R - cx, 0, cx - (X + W - R)), Math.max(Y + R - cy + 6, 0, cy - 6 - (Y + H - R))) - R; if (e < 18) this.blend(i, sh, (T.dark ? 0.32 : 0.16) * (1 - Math.max(0, e) / 18) ** 2); if (d > 1) continue; }
+      const inside = clamp(0.5 - d, 0, 1), t = (cy - Y) / H, near = Math.min(cx - X, X + W - cx, cy - Y, Y + H - cy, Math.max(0, -d) + (d > -R ? 0 : 1e9)), n = T.dark ? (m.n2(px / 210, py / 150) - 0.5) * 0.3 : 0, rim = clamp((S * 1.15 - near) + 0.5, 0, 1), soft = near < glow ? (1 - near / glow) ** 2 * (T.dark ? 0.2 : 0.1) * (1.25 - t * 0.7) : 0, c = [0, 0, 0];
+      for (let k = 0; k < 3; k++) { let v = T.panel[k] + (T.panelDeep[k] - T.panel[k]) * clamp(t + n, 0, 1); v += (T.edge[k] - v) * soft; v += (T.edge[k] - v) * rim * (T.dark ? 0.85 - t * 0.35 : 0.9); c[k] = v + ((px * 7 + py * 13) % 5) / 5 - 0.4; }
+      this.blend(i, c, inside * (T.dark ? 0.95 : 0.96));
+    }
+  }
   // Rounded rectangle with soft edges; optional border.
   rect(x, y, w, h, r, color, { border = null, alpha = 1 } = {}) {
-    x *= S; y *= S; w *= S; h *= S; r *= S;
-    const c = rgb(color), bc = border && rgb(border);
+    x *= S; y = (y + this.down) * S; w *= S; h *= S; r *= S;
+    const c = rgb(this.tone(color)), bc = border && rgb(this.tone(border));
     const x0 = Math.floor(x), y0 = Math.floor(y), x1 = Math.ceil(x + w), y1 = Math.ceil(y + h);
     for (let py = Math.max(0, y0); py < Math.min(this.H, y1); py++) for (let px = Math.max(0, x0); px < Math.min(this.W, x1); px++) {
       const cx = px + 0.5, cy = py + 0.5;
@@ -55,7 +102,7 @@ export class Card {
     }
   }
   circle(cx, cy, r, color, alpha = 1) {
-    cx *= S; cy *= S; r *= S; const c = rgb(color);
+    cx *= S; cy = (cy + this.down) * S; r *= S; const c = rgb(this.tone(color));
     for (let y = Math.floor(cy - r - 1); y <= cy + r + 1; y++) for (let x = Math.floor(cx - r - 1); x <= cx + r + 1; x++) {
       if (x < 0 || y < 0 || x >= this.W || y >= this.H) continue;
       this.blend(y * this.W + x, c, clamp(r - Math.hypot(x + 0.5 - cx, y + 0.5 - cy) + 0.5, 0, 1) * alpha);
@@ -63,9 +110,9 @@ export class Card {
   }
   // Thick anti-aliased polyline. pts in 1× units.
   line(pts, color, width = 2, alpha = 1) {
-    const c = rgb(color), hw = width * S / 2;
+    const c = rgb(this.tone(color)), hw = width * S / 2;
     for (let k = 1; k < pts.length; k++) {
-      const ax = pts[k - 1][0] * S, ay = pts[k - 1][1] * S, bx = pts[k][0] * S, by = pts[k][1] * S;
+      const ax = pts[k - 1][0] * S, ay = (pts[k - 1][1] + this.down) * S, bx = pts[k][0] * S, by = (pts[k][1] + this.down) * S;
       const minx = Math.floor(Math.min(ax, bx) - hw - 1), maxx = Math.ceil(Math.max(ax, bx) + hw + 1), miny = Math.floor(Math.min(ay, by) - hw - 1), maxy = Math.ceil(Math.max(ay, by) + hw + 1);
       const vx = bx - ax, vy = by - ay, len2 = vx * vx + vy * vy || 1;
       for (let y = Math.max(0, miny); y <= Math.min(this.H - 1, maxy); y++) for (let x = Math.max(0, minx); x <= Math.min(this.W - 1, maxx); x++) {
@@ -79,7 +126,7 @@ export class Card {
   path(pts, color, width) { this._mark = new Float32Array(this.W * this.H); this.line(pts, color, width); this._mark = null; }
   // Area under a line, faded.
   area(pts, baseY, color, alpha = 0.12) {
-    const c = rgb(color);
+    const c = rgb(this.tone(color)); pts = pts.map(([x, y]) => [x, y + this.down]); baseY += this.down;
     for (let k = 1; k < pts.length; k++) {
       const [ax, ay] = pts[k - 1], [bx, by] = pts[k];
       for (let x = Math.floor(ax * S); x < Math.ceil(bx * S); x++) {
@@ -102,7 +149,7 @@ export class Card {
   }
   // A round picture { w, h, rgba } at x, y, averaged down to size.
   picture(img, x, y, size) {
-    const n = Math.round(size * S), side = Math.min(img.w, img.h), ox = (img.w - side) >> 1, oy = (img.h - side) >> 1, X = Math.round(x * S), Y = Math.round(y * S);
+    const n = Math.round(size * S), side = Math.min(img.w, img.h), ox = (img.w - side) >> 1, oy = (img.h - side) >> 1, X = Math.round(x * S), Y = Math.round((y + this.down) * S);
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const cover = clamp(n / 2 - Math.hypot(i + 0.5 - n / 2, j + 0.5 - n / 2) + 0.5, 0, 1); if (!cover || X + i >= this.W || Y + j >= this.H) continue;
       const x0 = Math.floor(i / n * side), x1 = Math.max(x0 + 1, Math.floor((i + 1) / n * side)), y0 = Math.floor(j / n * side), y1 = Math.max(y0 + 1, Math.floor((j + 1) / n * side));
@@ -113,11 +160,11 @@ export class Card {
   }
   // Text with its top at y (1× units). align: left, right, center.
   text(font, text, x, y, color, { spacing = 0, align = 'left', max = null } = {}) {
-    const f = fonts()[font], c = rgb(color);
+    const f = fonts()[font], c = rgb(this.tone(color));
     text = max ? this.fit(font, text, max, spacing) : clean(text);
     let w = this.measure(font, text, spacing);
     let pen = (align === 'right' ? x - w : align === 'center' ? x - w / 2 : x) * S;
-    const top = y * S;
+    const top = (y + this.down) * S;
     for (const ch of text) {
       const g = f.g[ch] || f.g['?'];
       const [adv, bx, by, gw, gh, off] = g;
@@ -129,6 +176,7 @@ export class Card {
     return w;
   }
   png() {
+    if (this.T) return writeJpeg(this.px, this.W, this.H, 90);   // a landscape as PNG is ten times bigger
     const W = this.W, H = this.H, raw = Buffer.alloc((W * 3 + 1) * H);
     for (let y = 0; y < H; y++) { raw[y * (W * 3 + 1)] = 0; Buffer.from(this.px.buffer, y * W * 3, W * 3).copy(raw, y * (W * 3 + 1) + 1); }
     const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td)); return Buffer.concat([len, td, crc]); };
@@ -150,9 +198,7 @@ const LANE = { main: 'Main', runner: 'Runner', revival: 'Revival', early: 'Early
 
 const SW = 640, IN = 36, IW = SW - IN * 2;   // phone-friendly cards: width, margin, inner width
 function frame(w, h, lane, at, label) {
-  const c = new Card(w, h);
-  c.gradient(C.bg1, C.bg2);
-  c.rect(20, 20, w - 40, h - 40, 22, C.card, { border: C.line });
+  const c = new Card(w, h + 170); c.scene(140, 56, [24, 128, w - 48, h - 24]); c.down = 116; c.h = h;
   // header: PAPER badge, lane, time
   const F = w < 900 ? 'mono13' : 'mono11', L = w < 900 ? IN : 44, bw = c.measure(F, 'PAPER', 1.6) + 22;
   c.rect(L, 40, bw, 28, 14, C.paper);
@@ -166,47 +212,43 @@ function frame(w, h, lane, at, label) {
 function footer(c, text) { const L = c.w < 900 ? IN : 44; c.text('mono11', text.toUpperCase(), L, c.h - 52, C.ink3, { spacing: 1, max: c.w - L * 2 }); }
 
 /* ---------- the cards ---------- */
-// Coin cards copy the position card in John's Fomo phone app (his screenshot, Dec 28): blue frame, black inside, the lane on top,
-// a panel with the coin, its profit and Invested / Avg. entry / Current. Where Fomo has a chart, this has six useful facts.
-// The blue strip says PAPER and how often the lane wins, in place of Fomo's logo and code.
-const D = { bg: '#0b0c1f', blue: '#4f6bf6', chip: '#171c45', card: '#05040d', panel: '#111118', line: '#26262f', ink: '#ffffff', soft: '#8e8e98', dim: '#5c5c66', up: '#16c853', down: '#ff5226', pale: '#c3cdff' };
+// Coin cards: John's own design (his two sample pictures, Dec 28), light and dark. The lane and six facts sit on the sky, a glass
+// panel holds the coin, its profit and Invested / Avg. entry / Current, and the bottom landscape says PAPER and the lane's win rate.
 export const coins = n => n == null || !isFinite(n) ? '--' : n >= 1e9 ? +(n / 1e9).toPrecision(4) + 'B' : n >= 1e6 ? +(n / 1e6).toPrecision(4) + 'M' : n >= 1e3 ? +(n / 1e3).toPrecision(4) + 'K' : String(+n.toPrecision(4));
-const price = n => n == null || !isFinite(n) ? '--' : n >= 1 ? '$' + n.toFixed(4) : '$' + n.toPrecision(4);
+const price = n => n == null || !isFinite(n) ? '--' : n > 0 && n < 1e-9 ? 'almost $0' : n >= 1 ? '$' + n.toFixed(4) : '$' + n.toPrecision(4);
 const initial = t => (clean(t).match(/[A-Za-z0-9]/)?.[0] || '?').toUpperCase();
 // facts: six [label, value, color]. extra: { logo, record: { wins, trades } }
 function coinCard({ lane, at, state, pnl, percent, label, invested, entry, current, facts, extra = {} }) {
-  const c = new Card(SW, 700), L = 48, R = SW - L, name = LANE[lane] || lane || 'Paper', col = pnl > 0.004 ? D.up : pnl < -0.004 ? D.down : D.soft;
-  c.gradient(D.bg, D.bg); c.rect(12, 12, SW - 24, 676, 22, D.blue); c.rect(18, 18, SW - 36, 580, 18, D.card);
+  const c = new Card(SW, 700), L = 44, R = SW - 45, name = LANE[lane] || lane || 'Paper', T = c.scene(318, 103, [28, 318, SW - 56, 267]), col = pnl > 0.004 ? T.up : pnl < -0.004 ? T.down : T.textSoft;
   // the lane, what happened, and when
-  c.circle(74, 72, 28, C.lane[lane] || D.dim); c.text('bold30', initial(name), 74, 54, D.ink, { align: 'center' });
-  c.text('bold22', name + ' lane', 118, 42, D.ink);
-  const cw = c.measure('bold16', state) + 20; c.rect(118, 74, cw, 28, 6, D.chip); c.text('bold16', state, 128, 78, '#7f93ff');
+  c.circle(73, 72, 29, T.dot); c.text('bold30', initial(name), 73, 54, '#fefefe', { align: 'center' });
+  c.text('bold22', name + ' lane', 118, 42, T.ink);
+  const cw = c.measure('bold16', state) + 20; c.rect(118, 74, cw, 28, 6, T.chip, { alpha: T.dark ? 0.6 : 1 }); c.text('bold16', state, 128, 78, T.chipText);
   const t = new Date(at), day = o => t.toLocaleString('en-US', { timeZone: 'America/New_York', ...o });
-  c.text('sans16', day({ month: 'short', day: 'numeric', year: 'numeric' }), R, 46, D.soft, { align: 'right' }); c.text('sans16', day({ hour: 'numeric', minute: '2-digit' }) + ' ET', R, 78, D.soft, { align: 'right' });
-  const cell = (k, y, l, v, color) => { const x = 30 + (SW - 60) / 6 * (2 * k + 1), max = (SW - 60) / 3 - 16; c.text('sans16', l, x, y, D.soft, { align: 'center', max }); c.text('bold22', v, x, y + 25, color || D.ink, { align: 'center', max }); };
-  facts.forEach(([l, v, color], i) => cell(i % 3, 140 + (i / 3 | 0) * 84, l, v, color));
+  c.text('sans16', day({ month: 'short', day: 'numeric', year: 'numeric' }), R, 46, T.soft, { align: 'right' }); c.text('sans16', day({ hour: 'numeric', minute: '2-digit' }) + ' ET', R, 78, T.soft, { align: 'right' });
+  const cell = (k, y, l, v, color, a = T.soft, b = T.ink) => { const x = 28 + (SW - 56) / 6 * (2 * k + 1), max = (SW - 56) / 3 - 14; c.text('sans16', l, x, y, a, { align: 'center', max }); c.text('bold22', v, x, y + 25, color || b, { align: 'center', max }); };
+  facts.forEach(([l, v, tone], i) => cell(i % 3, 140 + (i / 3 | 0) * 84, l, v, tone && T[tone]));
   // the panel
-  c.rect(30, 318, SW - 60, 268, 20, D.panel, { border: D.line });
   const nm = label, nw = Math.min(330, c.measure('bold30', nm)), x0 = (SW - nw - 46) / 2;
-  if (extra.logo) c.picture(extra.logo, x0, 336, 34); else { c.circle(x0 + 17, 353, 17, D.chip); c.text('bold16', initial(nm), x0 + 17, 343, D.ink, { align: 'center' }); }
-  c.text('bold30', nm, x0 + 46, 335, D.ink, { max: 331 });
+  if (extra.logo) c.picture(extra.logo, x0, 336, 34); else { c.circle(x0 + 17, 353, 17, T.badge); c.text('bold16', initial(nm), x0 + 17, 343, T.badgeText, { align: 'center' }); }
+  c.text('bold30', nm, x0 + 46, 335, T.text, { max: 331 });
   const big = signed(pnl), bw = c.measure('bold44', big), pt = percent == null || !isFinite(percent) ? null : Math.abs(percent).toFixed(2) + '%', pw = pt ? c.measure('bold22', pt) : 0, x1 = (SW - bw - (pt ? pw + 62 : 0)) / 2;
   c.text('bold44', big, x1, 392, col);
   if (pt) {
-    const x = x1 + bw + 20, up = percent >= 0; c.text('sans20', '(', x, 407, D.dim); c.text('bold22', pt, x + 29, 406, D.ink); c.text('sans20', ')', x + 34 + pw, 407, D.dim);
+    const x = x1 + bw + 20, up = percent >= 0; c.text('sans20', '(', x, 407, T.textSoft); c.text('bold22', pt, x + 29, 406, T.text); c.text('sans20', ')', x + 34 + pw, 407, T.textSoft);
     for (let k = 0; k < 24; k++) { const w = 15 * (up ? k + 1 : 24 - k) / 24; c.rect(x + 17 - w / 2, 413 + k / 2, w, 1, 0, col); }
   }
-  c.rect(30, 472, SW - 60, 1, 0, D.line); for (const k of [1, 2]) c.rect(30 + (SW - 60) / 3 * k, 472, 1, 114, 0, D.line);
-  cell(0, 494, 'Invested', invested); cell(1, 494, 'Avg. entry', entry); cell(2, 494, ...current);
-  // the strip
+  c.rect(29, 473, SW - 58, 1, 0, T.line); for (const k of [1, 2]) c.rect(28 + (SW - 56) / 3 * k, 473, 1, 111, 0, T.line);
+  for (const [k, l, v] of [[0, 'Invested', invested], [1, 'Avg. entry', entry], [2, ...current]]) cell(k, 494, l, v, null, T.textSoft, T.text);
+  // the bottom
   const r = extra.record, rate = r?.trades ? Math.round(r.wins / r.trades * 100) + '%' : null;
-  c.text('bold44', 'PAPER', L - 8, 616, '#e8ecff');
-  c.text('sans16', rate ? `${name} lane win rate` : 'Not real money', R, 614, D.pale, { align: 'right' });
-  if (rate) c.text('bold22', `${rate} of ${r.trades} trades`, R, 640, D.ink, { align: 'right' });
+  c.text('bold44', 'PAPER', L - 3, 616, T.footText);
+  c.text('sans16', rate ? `${name} lane win rate` : 'Not real money', R, 614, T.footText, { align: 'right' });
+  if (rate) c.text('bold22', `${rate} of ${r.trades} trades`, R, 639, T.footText, { align: 'right' });
   return c.png();
 }
 const cap = (mc, px) => mc ? short(mc) : price(px), best = p => p.peak_price > 0 ? (p.peak_price / p.entry_price - 1) * 100 : null;
-const tint = n => n > 0.05 ? D.up : n < -0.05 ? D.down : null;
+const tint = n => n > 0.05 ? 'good' : n < -0.05 ? 'bad' : null;
 
 // side: buy | partial | sell. p: position row, e: { at, fill, quote, qty, usd, pnl, reasonText, fraction, logo, record }
 export function tradeCard(side, p, e) {
@@ -215,7 +257,7 @@ export function tradeCard(side, p, e) {
   const pnl = side === 'sell' ? e.pnl ?? value - cost : side === 'partial' ? value + (e.usd || 0) - cost : value - cost, held = ['Held', dur(at - p.opened_at)], peak = best(p);
   const have = ['Coins', coins(amount)], stop = [p.tp1_done ? 'Trailing stop' : 'Stop', price(p.stop_price)], liq = ['Liquidity', short(side === 'buy' ? p.entry_liq : p.last_liq ?? p.entry_liq)], top = ['Highest', pct(peak), tint(peak)];
   const facts = side === 'buy' ? [['Worth now', money(value)], have, stop, liq, ['Score', e.score != null ? Math.round(e.score) + ' of 100' : '--'], ['Setup', e.setup && e.setup !== 'none' ? e.setup : 'None']]
-    : side === 'partial' ? [['Cashed out', money(e.usd), D.up], ['Sold', Math.round(e.fraction * 100) + '% of it'], held, ['Still worth', money(value)], top, liq]
+    : side === 'partial' ? [['Cashed out', money(e.usd), 'good'], ['Sold', Math.round(e.fraction * 100) + '% of it'], held, ['Still worth', money(value)], top, liq]
     : [['Got back', money(value)], held, ['Why', e.reasonText || 'closed'], have, top, liq];
   return coinCard({ lane: p.lane, at, state: side === 'buy' ? 'Bought' : side === 'partial' ? 'Took profit' : 'Sold', pnl, percent: cost ? pnl / cost * 100 : null, label: coinLabel(p), invested: money(cost), entry: cap(p.entry_mcap, p.entry_price),
     current: side === 'sell' ? ['Sold at', cap(p.last_mcap, e.fill)] : ['Current', side === 'buy' ? cap(p.last_mcap ?? p.entry_mcap, e.quote ?? p.entry_price) : cap(p.last_mcap, e.fill)], facts, extra: e });
@@ -223,8 +265,8 @@ export function tradeCard(side, p, e) {
 // One position. p: positionOut() row. extra: { logo, record }
 export function positionCard(p, extra = {}, now = Date.now()) {
   const open = p.status === 'open', held = ['Held', dur((p.closed_at || now) - p.opened_at)], peak = best(p), top = ['Highest', pct(peak), tint(peak)], old = open && (!p.last_seen || now - p.last_seen > 5 * 60e3);
-  const facts = open ? [['Worth now', money(p.value)], held, top, p.tp1_done && p.proceeds_usd > 0 ? ['Cashed out', money(p.proceeds_usd), D.up] : ['Coins', coins(p.remaining)], [p.tp1_done ? 'Trailing stop' : 'Stop', price(p.stop_price)],
-      old ? ['Price from', p.last_seen ? dur(now - p.last_seen) + ' ago' : 'the buy', D.down] : p.mood ? ['Hold check', p.mood[0].toUpperCase() + p.mood.slice(1), p.mood === 'strong' ? D.up : p.mood === 'weak' ? D.down : null] : ['Liquidity', short(p.last_liq)]]
+  const facts = open ? [['Worth now', money(p.value)], held, top, p.tp1_done && p.proceeds_usd > 0 ? ['Cashed out', money(p.proceeds_usd), 'good'] : ['Coins', coins(p.remaining)], [p.tp1_done ? 'Trailing stop' : 'Stop', price(p.stop_price)],
+      old ? ['Price from', p.last_seen ? dur(now - p.last_seen) + ' ago' : 'the buy', 'bad'] : p.mood ? ['Hold check', p.mood[0].toUpperCase() + p.mood.slice(1), p.mood === 'strong' ? 'good' : p.mood === 'weak' ? 'bad' : null] : ['Liquidity', short(p.last_liq)]]
     : [['Got back', money(p.proceeds_usd)], held, ['Why', p.exitText || 'closed'], ['Coins', coins(p.qty)], top, ['Liquidity', short(p.last_liq)]];
   return coinCard({ lane: p.lane, at: now, state: open ? 'Open' : 'Sold', pnl: p.pnl, percent: p.pnlPct, label: coinLabel(p), invested: money(p.cost_usd), entry: cap(p.entry_mcap, p.entry_price), current: [open ? 'Current' : 'Sold at', cap(p.last_mcap, p.last_price)], facts, extra });
 }
@@ -289,7 +331,7 @@ export function signalCard(d, steps) {
    640 wide, so text stays readable on a phone. A long sheet becomes several pictures, because Discord shrinks tall ones.
    Blocks: { head } { text, color, font } { list } { facts: [[label, value, color]] } { rows: [[left, right, color, note]] }
    { steps: [{ state, name, text }] } { bars: [[value or null]] } { report: { logo, score, name, label, rug } } { rule } */
-const PAGE = 560;
+const PAGE = 560, ART = 158;   // the open landscape above a sheet's text
 const TONE = { ok: C.up, fail: C.down, warn: '#b07a00', wait: '#b07a00' };
 const RUG = { pass: ['#e9f6f0', '#0a6b4c'], caution: ['#fff4e0', '#8a5300'], fail: ['#fde9ec', '#a3203a'], unverified: ['#eef1f6', '#44536a'] };
 const ruler = new Card(1, 1);
@@ -361,8 +403,8 @@ export function sheet({ kicker, title, tag, side, sideColor, sub, blocks = [], f
     pages.at(-1).push([y, p]); y += p.h + p.gap;
   });
   const out = pages.map((page, n) => {
-    const last = page.at(-1), H = Math.round(Math.max(150, (last ? last[0] + last[1].h : headH) + tail + 6)), c = new Card(SW, H);
-    c.gradient(C.bg1, C.bg2); c.rect(12, 12, SW - 24, H - 24, 22, C.card, { border: C.line });
+    const last = page.at(-1), H = Math.round(Math.max(150, (last ? last[0] + last[1].h : headH) + tail + 6)), c = new Card(SW, H + ART + 44);
+    c.scene(ART, 60, [22, ART - 12, SW - 44, H - 20]); c.down = ART - 24;
     const right = pages.length > 1 ? `${n + 1} OF ${pages.length}` : stamp(at), rw = c.measure('mono13', right, 1);
     c.text('mono13', right, SW - IN, 36, C.ink3, { spacing: 1, align: 'right' });
     c.text('mono13', String(n ? title || kicker : kicker || '').toUpperCase(), IN, 36, C.ink3, { spacing: 1.4, max: IW - rw - 20 });

@@ -9,6 +9,7 @@ import { startStudy, report } from './study.mjs';
 import { keep, backfill } from './posts.mjs';
 import { startDebriefs, lessonsCard } from './debrief.mjs';
 import { buyingMessage } from './buying.mjs';
+import { asFile } from './pictures.mjs';
 import { reasonText } from './executor.mjs';
 import { coinLogo } from './lookup.mjs';
 import { setUpChannels, channelId, ownerId } from './channels.mjs';
@@ -46,10 +47,10 @@ async function send(msg, png, filename, to = alertSettings().channelId) {
   if (!token) throw new Error('DISCORD_TOKEN is not set on the server');
   const fd = new FormData();
   // png: one picture, or a list for a report that needs several.
-  const files = [png || []].flat(), name = k => k ? `${k + 1}-${filename}` : filename;
+  const files = [png || []].flat(), name = k => asFile(files[k], k ? `${k + 1}-${filename}` : filename).name;
   const embeds = files.length ? files.map((_, k) => ({ ...(k ? { color: msg.embed?.color } : msg.embed), image: { url: 'attachment://' + name(k) } })) : [msg.embed || {}];
   fd.append('payload_json', JSON.stringify({ content: msg.content || '', embeds, components: msg.components || [], allowed_mentions: { parse: [], users: msg.ping ? [msg.ping] : [] }, attachments: files.map((_, k) => ({ id: k, filename: name(k), description: (msg.alts?.[k] ?? (k ? undefined : msg.alt))?.slice(0, 1000) })) }));
-  files.forEach((f, k) => fd.append(`files[${k}]`, new Blob([f], { type: 'image/png' }), name(k)));
+  files.forEach((f, k) => fd.append(`files[${k}]`, new Blob([f], { type: asFile(f, '').type }), name(k)));
   const r = await fetch(`${API}/channels/${to}/messages`, { method: 'POST', headers: { Authorization: 'Bot ' + token, 'User-Agent': 'DiscordBot (paper-desk, 1.0)' }, body: fd, signal: AbortSignal.timeout(15000) });
   if (r.status === 429) { const j = await r.json().catch(() => ({})); const e = new Error('Discord asked to wait'); e.wait = (j.retry_after || 5) * 1000; throw e; }
   if (r.status >= 500) throw Object.assign(new Error('Discord temporarily unavailable'), { transient: true });

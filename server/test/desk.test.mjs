@@ -87,12 +87,12 @@ test('audit finds missed coins and late entries', () => {
   assert.equal(a.missed[0].symbol, 'MISSED'); assert.equal(Math.round(a.missed[0].gainPct), 110);
   assert.equal(a.late[0].symbol, 'LATE'); assert.equal(a.late[0].gapPct, 8);
 });
-test('cards render as PNG pictures', () => {
+test('cards render as pictures', () => {
   const p = { symbol: 'TEST', lane: 'main', chain: 'solana', token: 'So11111111111111111111111111111111111111112', entry_mcap: 50000, entry_liq: 20000, entry_price: 1, cost_usd: 40, proceeds_usd: 50, opened_at: Date.now() - 6e5, last_mcap: 62000 };
-  const sig = [0x89, 0x50, 0x4e, 0x47];
+  const sig = [0xff, 0xd8, 0xff];
   for (const png of [tradeCard('buy', p, { usd: 40, s: settings() }), tradeCard('sell', p, { pnl: 10, reasonText: 'take profit', s: settings() }),
     dailyCard({ at: Date.now(), lanes: [{ id: 'main', name: 'Main', equity: 1010, start: 1000, today: 10, trades: 1, winRate: 1 }], series: [] })])
-    assert.deepEqual([...png.subarray(0, 4)], sig);
+    assert.deepEqual([...png.subarray(0, 3)], sig);
 });
 test('a bot that goes quiet gets one red Discord notice, then a green one when it is back', async () => {
   const { bot } = await import('../bots.mjs');
