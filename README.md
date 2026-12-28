@@ -20,3 +20,9 @@ Code for John's own server (Oracle Cloud Always Free: 4 Arm cores, 24 GB memory,
 - Pings go to the server's owner (rules above `buyPing` in `server/alerts.mjs`): a buy when similar past coins made money on average after costs and its first target is worth $10 or more, and a trade that closed with $10 or more. Everything else posts without a ping. Alerts check for new fills every second.
 - New channels copy the alert channel's permissions.
 - It never deletes or renames. If a job cannot finish, it says why once in the alert channel and keeps trying.
+
+## Discord commands
+- `server/commands.mjs` answers slash commands. `/positions` shows open paper positions with the same numbers as HQ, and "Why it bought" shows the Analyst's full reasoning.
+- `/bots` shows what each trade bot is doing. `/coin` shows what the bot decided about a coin, from its address.
+- Discord calls `https://<host>/discord/interactions`. Each call must carry Discord's signature, and only the server's owner gets an answer. Commands only read.
+- On start the server saves that address on the bot and adds the commands. To add one, extend `COMMANDS` and `answer`.

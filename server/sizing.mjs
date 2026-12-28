@@ -33,7 +33,7 @@ export function sizeFor(lane, d, s, equity, available, liquidity) {
   const result = (amount, why) => [Math.floor((Math.min(amount, cap) + 1e-9) * 100) / 100, why];
   if (!s.adaptiveSizing || !s.learning || lane === 'random' || !Number.isFinite(d.score))
     return result(base, 'fixed size');
-  const rows = history(lane, s, d.at);
+  const rows = history(lane === 'runner' ? 'main' : lane, s, d.at);   // Runner copies Main's bets, so it sizes on Main's results
   const group = rows.filter(x => x.setup === d.setup && band(x.score) === band(d.score));
   if (rows.length < MIN_LANE || group.length < MIN_GROUP)
     return result(base, `base size · learning: ${rows.length}/${MIN_LANE} assets, ${group.length}/${MIN_GROUP} similar`);

@@ -2,7 +2,7 @@
 // HQ checks your password, then asks here with the shared server key. Everything is read from the desk
 // database; controls (start, stop, settings, close a position, reset) are the only things that change it.
 import { bot, cards } from './bots.mjs';
-import { db, kv, openDesk, settings, saveSettings, version, running, log, events, lane, laneStats, LANES, CHAINS, DEFAULTS, health, buckets, etDayStart } from './desk.mjs';
+import { db, kv, openDesk, settings, saveSettings, version, running, log, events, lane, laneStats, LANES, CHAINS, DEFAULTS, health, buckets, etDayStart, exitRules } from './desk.mjs';
 import { startScanner } from './scanner.mjs';
 import { startAnalyst } from './analyst.mjs';
 import { history, MIN_LANE, MIN_GROUP } from './sizing.mjs';
@@ -14,7 +14,7 @@ import { startBackup, backups, reviewText } from './backup.mjs';
 import { audit } from './audit.mjs';
 import { startAlerts, alertStatus, saveAlerts, testAlert, alertPreview } from './alerts.mjs';
 
-const DESK_BOTS = ['bridge', 'scanner', 'analyst', 'risk', 'executor', 'manager', 'brain', 'backup', 'alerts'];
+export const DESK_BOTS = ['bridge', 'scanner', 'analyst', 'risk', 'executor', 'manager', 'brain', 'backup', 'alerts'];
 let me = null, lastAsk = 0;
 
 export function startDesk(dataDir, { searchDiscord } = {}) {
@@ -28,10 +28,11 @@ export function startDesk(dataDir, { searchDiscord } = {}) {
 
 const startOfDay = () => etDayStart();
 const parse = (x, d) => { try { return x ? JSON.parse(x) : d; } catch { return d; } };
-function positionOut(p) {
+export function positionOut(p) {
+  const { stopLossPct, tp1Pct } = exitRules(p.lane, settings());
   const value = p.status === 'open' ? p.remaining * (p.last_price || p.entry_price) : 0;
   const pnl = p.status === 'open' ? value + p.proceeds_usd - p.cost_usd : p.pnl_usd;
-  return { ...p, value, pnl, pnlPct: p.cost_usd ? pnl / p.cost_usd * 100 : null, move: p.last_price ? (p.last_price / p.entry_price - 1) * 100 : null, exitText: p.exit_reason ? reasonText(p.exit_reason) : null };
+  return { ...p, rules: { stopLossPct, tp1Pct }, value, pnl, pnlPct: p.cost_usd ? pnl / p.cost_usd * 100 : null, move: p.last_price ? (p.last_price / p.entry_price - 1) * 100 : null, exitText: p.exit_reason ? reasonText(p.exit_reason) : null };
 }
 
 export function orderFlow(since) {

@@ -8,7 +8,7 @@
 // A missing price never triggers a sell (an outage is not a crash); only after 6 hours without data does it close
 // at the last known price. Also saves each lane's equity every 5 minutes for the charts.
 import { bot } from './bots.mjs';
-import { db, settings, pairs, matchesPool, kv, lane, LANES } from './desk.mjs';
+import { db, settings, pairs, matchesPool, kv, lane, LANES, exitRules } from './desk.mjs';
 
 const ROUND = 20e3, SNAP = 5 * 60e3, LOST = 6 * 3600e3;
 let me = null, busy = false;
@@ -24,6 +24,20 @@ function exit(pos, reason, fraction = 1) {
     .run(Date.now(), pos.lane, pos.id, pos.chain, pos.token, pos.pair, pos.symbol, pos.name, fraction, reason);
 }
 export const closeByYou = id => { const p = db.prepare("SELECT * FROM positions WHERE id = ? AND status = 'open'").get(id); if (!p) return false; exit(p, 'CLOSED_BY_YOU'); return true; };
+
+// The stop for this price, and what to do now. r: the lane's exit rules.
+export function decide(p, price, liq, r, now, paused = false) {
+  const peak = Math.max(p.peak_price || 0, price), age = now - p.opened_at, entry = p.entry_price;
+  let stop = p.stop_price;
+  if (!paused && (p.tp1_done || (r.trailFrom && peak >= entry * (1 + r.trailFrom / 100)))) stop = Math.max(stop, p.tp1_done ? 0 : entry * 1.02, peak * (1 - r.trailPct / 100));
+  const call = (reason, fraction = 1) => ({ peak, stop, reason, fraction });
+  if (liq != null && p.entry_liq && liq < p.entry_liq * 0.6) return call('LIQUIDITY_PULLED');
+  if (price <= stop) return call(!p.tp1_done && stop < entry ? 'STOP_LOSS' : stop > entry * 1.03 ? 'TRAILING_STOP' : 'BREAKEVEN_STOP');
+  if (!p.tp1_done && price >= entry * (1 + r.tp1Pct / 100)) return call('TAKE_PROFIT', r.tp1SellPct / 100);
+  if (!p.tp1_done && age > r.timeStopMin * 60e3 && price < entry * 1.1) return call('TIME_STOP');
+  if (age > r.maxHoldHours * 3600e3) return call('MAX_HOLD');
+  return call(null);
+}
 
 async function round() {
   if (busy) return;
@@ -41,17 +55,9 @@ async function round() {
         if (!db.prepare("SELECT 1 FROM positions WHERE id = ? AND status = 'open' AND remaining = ?").get(p.id, p.remaining)) continue;
         const d = matchesPool(p, got.get(p.token)) ? got.get(p.token) : null, price = d && +d.priceUsd, liq = d && d.liquidity && d.liquidity.usd;
         if (!price) { if (now - (p.last_seen || p.opened_at) > LOST) exit(p, 'DATA_LOST'); continue; }
-        const peak = Math.max(p.peak_price || 0, price);
-        const mcap = d.marketCap || d.fdv || null;
-        let stop = p.stop_price;
-        if (p.tp1_done && !me.paused) stop = Math.max(stop, peak * (1 - s.trailPct / 100));
-        db.prepare('UPDATE positions SET last_price = ?, last_liq = ?, last_mcap = ?, last_seen = ?, peak_price = ?, stop_price = ? WHERE id = ?').run(price, liq ?? p.last_liq, mcap, now, peak, stop, p.id);
-        const age = now - p.opened_at;
-        if (liq != null && p.entry_liq && liq < p.entry_liq * 0.6) exit(p, 'LIQUIDITY_PULLED');
-        else if (price <= stop) exit(p, p.tp1_done ? (stop > p.entry_price * 1.03 ? 'TRAILING_STOP' : 'BREAKEVEN_STOP') : 'STOP_LOSS');
-        else if (!p.tp1_done && price >= p.entry_price * (1 + s.tp1Pct / 100)) exit(p, 'TAKE_PROFIT', s.tp1SellPct / 100);
-        else if (!p.tp1_done && age > s.timeStopMin * 60e3 && price < p.entry_price * 1.1) exit(p, 'TIME_STOP');
-        else if (age > s.maxHoldHours * 3600e3) exit(p, 'MAX_HOLD');
+        const x = decide(p, price, liq, exitRules(p.lane, s), now, me.paused), mcap = d.marketCap || d.fdv || null;
+        db.prepare('UPDATE positions SET last_price = ?, last_liq = ?, last_mcap = ?, last_seen = ?, peak_price = ?, stop_price = ? WHERE id = ?').run(price, liq ?? p.last_liq, mcap, now, x.peak, x.stop, p.id);
+        if (x.reason) exit(p, x.reason, x.fraction);
       }
     }
     if (now - kv.get('equity-at', 0) >= SNAP) {

@@ -5,7 +5,7 @@
 //   Size: your position % of the lane's equity, capped at your maximum dollars per position.
 import { sizeFor } from './sizing.mjs';
 import { bot, post } from './bots.mjs';
-import { db, kv, settings, running, log, lane, LANES, etDayStart } from './desk.mjs';
+import { db, kv, settings, running, log, lane, LANES, etDayStart, exitRules } from './desk.mjs';
 
 const ROUND = 10e3, FRESH = 3 * 60e3;
 let me = null;
@@ -19,7 +19,7 @@ export function startRisk() {
 // What each lane wants, judged from the Analyst's saved features.
 export function wants(laneId, d, f, s) {
   const safeOk = f.safety === 'clean' || f.safety === 'warnings' || (f.safety === 'unknown' && !s.requireSafety);
-  if (laneId === 'main') return d.verdict === 'BUY' ? [true, 'Analyst said BUY'] : [false, 'not a BUY'];
+  if (laneId === 'main' || laneId === 'runner') return d.verdict === 'BUY' ? [true, 'Analyst said BUY'] : [false, 'not a BUY'];
   if (laneId === 'early') {
     const ok = f.ageMin != null && f.ageMin < 360 && (f.mcap || 0) < 300e3 && f.safety === 'clean' && (f.chain !== 'solana' || (f.insiders === 0 && f.top10 != null && f.top10 < 30)) && (f.buyShare || 0) >= 0.55 && (f.run ?? 0) <= 80 && d.score >= s.minScore - 10;
     return ok ? [true, 'young, clean holders, no insiders, buyers ahead, early in its move'] : [false, 'not early enough or not clean'];
@@ -37,7 +37,8 @@ export function check(laneId, d, s, filling = false) {
   if (kv.get('daystop-' + laneId) === today()) return [false, 'daily loss limit reached'];
   const pending = filling ? { n: 0, usd: 0 } : db.prepare("SELECT COUNT(*) n, COALESCE(SUM(usd),0) usd FROM orders WHERE lane = ? AND side = 'buy' AND status = 'pending'").get(laneId);
   const L = lane(laneId, s);
-  if (L.open + pending.n >= s.maxOpen) return [false, `${L.open} open and ${pending.n} pending (max ${s.maxOpen})`];
+  const { maxOpen } = exitRules(laneId, s);
+  if (L.open + pending.n >= maxOpen) return [false, `${L.open} open and ${pending.n} pending (max ${maxOpen})`];
   if (db.prepare("SELECT 1 FROM positions WHERE lane = ? AND chain = ? AND token = ? AND status = 'open'").get(laneId, d.chain, d.token)) return [false, 'already holds this coin'];
   if (!filling && db.prepare("SELECT 1 FROM orders WHERE lane = ? AND chain = ? AND token = ? AND status = 'pending'").get(laneId, d.chain, d.token)) return [false, 'an order for this coin is already waiting'];
   const last = db.prepare("SELECT closed_at FROM positions WHERE lane = ? AND chain = ? AND token = ? AND status = 'closed' ORDER BY closed_at DESC LIMIT 1").get(laneId, d.chain, d.token);

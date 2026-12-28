@@ -13,6 +13,7 @@ import { startHoldings, holdings } from './holdings.mjs';
 import { startHub, external, cards, control, read } from './bots.mjs';
 import { startResearch, findings } from './research.mjs';
 import { startDesk, traderApi } from './bridge.mjs';
+import { startCommands, interactions } from './commands.mjs';
 
 const PORT = +process.env.PORT || 8080;
 const DATA = process.env.DATA_DIR || '/srv/lujurus/data';
@@ -86,6 +87,7 @@ if (!fs.existsSync(forgetMark)) setTimeout(async () => {
 startResearch(DATA, { searchDiscord, readHoldings: () => holdings('') });
 // Paper-trading desk: eight bots (Bridge, Scanner, Analyst, Risk, Executor, Manager, Brain, Backup). Paper money only.
 try { startDesk(DATA, { searchDiscord }); } catch (e) { console.error('trading desk failed to start:', e); }
+try { startCommands(); } catch (e) { console.error('commands failed to start:', e); }
 // One bot's mistake must never take the others down.
 process.on('unhandledRejection', e => console.error('unhandled:', e));
 process.on('uncaughtException', e => console.error('uncaught:', e));
@@ -131,6 +133,7 @@ http.createServer(async (req, res) => {
     const url = new URL(req.url, 'https://core.local');
     if (url.pathname === '/api/status') { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); return res.end(JSON.stringify(status())); }
     if (url.pathname === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end(page(status())); }
+    if (url.pathname === '/discord/interactions') return await interactions(req, res);   // checks Discord's own signature
     if (url.pathname === '/api/holdings') {
       if (!keyOk(req.headers['x-core-key'])) { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end('{"error":"Forbidden"}'); }
       const h = await holdings(req.headers['x-tracked-robinhood']);

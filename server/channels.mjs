@@ -24,14 +24,13 @@ export function pick(channels, word, alertId) {
   throw new Error(hits.length ? `More than one channel has "${word}" in its name, so none was moved.` : `No text channel has "${word}" in its name.`);
 }
 
-function caller(token, request = fetch) {
+export function caller(token, request = fetch, forbidden = 'The bot needs the Manage Channels permission, and must be able to see the channel.') {
   return async (method, path, body) => {
     const r = await request(API + path, { method, headers: { Authorization: 'Bot ' + token, 'User-Agent': 'DiscordBot (lujurus-core, 1.0)', 'Content-Type': 'application/json' }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(15000) });
     const j = await r.json().catch(() => ({}));
     if (r.ok) return j;
     if (r.status === 429 || r.status >= 500) throw Object.assign(new Error('Discord is busy.'), { transient: true });
-    if (r.status === 403) throw new Error('The bot needs the Manage Channels permission, and must be able to see the channel.');
-    throw new Error(`Discord said ${r.status}${j.message ? ': ' + j.message : ''}`);
+    throw Object.assign(new Error(r.status === 403 ? forbidden : `Discord said ${r.status}${j.message ? ': ' + j.message : ''}`), { status: r.status });
   };
 }
 

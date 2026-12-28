@@ -25,7 +25,7 @@ export const DEFAULTS = {
   stopLossPct: 15, tp1Pct: 35, tp1SellPct: 50, trailPct: 20, timeStopMin: 60, maxHoldHours: 24,
   adaptiveSizing: true, minScore: 62, requireChart: true, requireSafety: true, cooldownHours: 12, dailyLossPct: 12,
   feePct: 1, slipPct: 0.5, learning: true, benchLosers: true,
-  lanes: { main: true, early: true, momentum: true, random: true },
+  lanes: { main: true, runner: true, early: true, momentum: true, random: true },
 };
 // What each setting may be. Anything else sent to the desk is ignored.
 const RULES = {
@@ -39,10 +39,15 @@ const BOOLS = ['adaptiveSizing', 'requireChart', 'requireSafety', 'learning', 'b
 // The lanes. Each judges the Analyst's work its own way; Risk applies the same limits to all.
 export const LANES = {
   main: { name: 'Main', does: 'Buys what the Analyst calls BUY: a setup, a clean safety check and a score over your minimum.' },
+  runner: { name: 'Runner', does: 'Buys what Main buys but holds up to 14 days: sells a quarter at +100%, then trails 35% under the peak. Tests if holding longer pays.' },
   early: { name: 'Early', does: 'Gets in young: pools under 6 hours and under $300k market cap, no insiders, top 10 wallets under 30%, buyers ahead, not yet run far.' },
   momentum: { name: 'Momentum', does: 'Rides moves already happening: up 25%+ in an hour, trend up, volume speeding up, still under your chase limit.' },
   random: { name: 'Random', does: 'Control group. Each time Main buys, it buys a random coin that passed safety. If Main cannot beat this, the brain is not adding anything.' },
 };
+// How each lane gets out. Every lane uses the exit settings except Runner, which tests longer holds on Main's coins.
+//   trailFrom   once the peak is this far up, the stop follows the peak even before the first part-sale
+const RUNNER = { tp1Pct: 100, tp1SellPct: 25, trailPct: 35, trailFrom: 50, timeStopMin: 24 * 60, maxHoldHours: 14 * 24, maxOpen: 20 };
+export const exitRules = (laneId, s) => laneId === 'runner' ? { ...s, ...RUNNER } : s;
 export const CHAINS = { solana: { gecko: 'solana', label: 'Solana' }, bsc: { gecko: 'bsc', label: 'BNB Chain', hp: 56 }, base: { gecko: 'base', label: 'Base', hp: 8453 }, robinhood: { gecko: 'robinhood', label: 'Robinhood Chain' } };
 // The settings that change how it trades; a change gives a new strategy version so results stay comparable.
 const STRATEGY = ['adaptiveSizing', 'feePct', 'slipPct', 'positionPct', 'maxPositionUsd', 'maxOpen', 'minLiquidity', 'minMcap', 'maxMcap', 'minAgeMin', 'maxAgeHours', 'maxRunPct',
@@ -87,7 +92,7 @@ export const kv = {
 };
 
 export function settings() {
-  const s = { ...DEFAULTS, ...kv.get('settings', {}) };
+  const saved = kv.get('settings', {}), s = { ...DEFAULTS, ...saved, lanes: { ...DEFAULTS.lanes, ...saved.lanes } };   // a new lane starts on
   s.maxPositionUsd = Math.min(250, s.maxPositionUsd);
   return s;
 }

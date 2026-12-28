@@ -16,7 +16,7 @@ function fonts() {
 export const C = {
   bg1: '#f9fcff', bg2: '#e6f0fd', card: '#ffffff', line: '#d7e3f2', ink: '#102444', ink2: '#405671', ink3: '#5d7190', up: '#027756', down: '#bd3549', amb: '#075abe',
   upSoft: '#e3f5ee', downSoft: '#fbe9ec', ambSoft: '#e6f1ff', paper: '#f2b84b', paperInk: '#1b1203', track: '#edf3fb',
-  lane: { main: '#2f6fdb', early: '#7c5ce0', momentum: '#e07a2c', random: '#8494ab' },
+  lane: { main: '#2f6fdb', runner: '#0c8f86', early: '#7c5ce0', momentum: '#e07a2c', random: '#8494ab' },
 };
 const rgb = h => { const n = parseInt(h.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; };
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
@@ -128,7 +128,7 @@ export const pct = (n, d = 1) => n == null || !isFinite(n) ? '--' : (n >= 0 ? '+
 export const short = n => n == null || !isFinite(n) ? '--' : n >= 1e9 ? '$' + (n / 1e9).toFixed(2) + 'B' : n >= 1e6 ? '$' + (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? '$' + (n / 1e3).toFixed(n >= 1e5 ? 0 : 1) + 'k' : '$' + n.toFixed(0);
 const dur = ms => { const m = Math.round(ms / 60e3); return m < 60 ? m + 'm' : m < 1440 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : Math.floor(m / 1440) + 'd ' + Math.floor(m % 1440 / 60) + 'h'; };
 const stamp = t => new Date(t).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).toUpperCase() + ' ET';
-const LANE = { main: 'Main', early: 'Early', momentum: 'Momentum', random: 'Random' };
+const LANE = { main: 'Main', runner: 'Runner', early: 'Early', momentum: 'Momentum', random: 'Random' };
 
 function frame(w, h, lane, at, label) {
   const c = new Card(w, h);
@@ -186,14 +186,45 @@ export function tradeCard(side, p, e) {
   return c.png();
 }
 
+// One position, laid out like the Positions tab in HQ. p: positionOut() row, s: settings.
+const price = n => n == null || !isFinite(n) ? '--' : n >= 1 ? '$' + n.toFixed(4) : '$' + n.toPrecision(4);
+export function positionCard(p, s, now = Date.now()) {
+  const W = 900, H = 560, open = p.status === 'open', c = frame(W, H, p.lane, now, open ? null : 'Closed');
+  const col = p.pnl >= 0 ? C.up : C.down;
+  const w = c.text('bold44', c.fit('bold44', p.symbol || '?', 520), 44, 84, C.ink);
+  if (p.name && p.name.toLowerCase() !== String(p.symbol).toLowerCase() && w < 480) c.text('sans16', p.name, 44 + w + 14, 106, C.ink3, { max: W - 102 - w });
+  const pw = c.text('bold44', signed(p.pnl), 44, 138, col);
+  c.text('bold22', pct(p.pnlPct), 44 + pw + 14, 158, col);
+  // stop, entry and target on the same scale as HQ
+  const x = 44, y = 220, rw = W - 88, target = p.entry_price * (1 + s.tp1Pct / 100);
+  const lo = p.entry_price * (1 - s.stopLossPct / 100), hi = target * (p.tp1_done ? 1.6 : 1);
+  const at = v => x + clamp((v - lo) / (hi - lo), 0, 1) * rw, e = at(p.entry_price);
+  c.rect(x, y, e - x, 6, 3, '#f3c9cf'); c.rect(e, y, x + rw - e, 6, 3, '#c5e9db');
+  c.rect(at(p.stop_price) - 1, y - 8, 2, 22, 1, C.down); c.rect(e - 1, y - 8, 2, 22, 1, C.ink3);
+  if (!p.tp1_done) c.rect(at(target) - 1, y - 8, 2, 22, 1, C.up);
+  const dot = clamp(at(p.last_price || p.entry_price), x + 9, x + rw - 9); c.circle(dot, y + 3, 11, '#ffffff'); c.circle(dot, y + 3, 8, C.ink);
+  c.text('mono13', 'stop ' + price(p.stop_price), x, y + 24, C.ink2); c.text('mono13', 'entry ' + price(p.entry_price), W / 2, y + 24, C.ink2, { align: 'center' });
+  c.text('mono13', p.tp1_done ? 'trailing' : 'target ' + price(target), W - 44, y + 24, C.ink2, { align: 'right' });
+  const peak = (p.peak_price / p.entry_price - 1) * 100;
+  [['In', money(p.cost_usd)], [open ? 'Worth now' : 'Out', money(p.value + p.proceeds_usd)], ['Held', dur((p.closed_at || now) - p.opened_at)],
+    ['Entry cap', short(p.entry_mcap)], [open ? 'Cap now' : 'Last cap', short(p.last_mcap)], ['Peak', pct(peak), C.up],
+    ['Setup', p.setup || '--'], ['Score', String(p.score ?? '--')], ['Liquidity', short(p.last_liq)]]
+    .forEach(([l, v, k], i) => stat(c, 44 + (i % 3) * 280, 280 + Math.floor(i / 3) * 62, l, v, k));
+  const note = !open ? 'Sold: ' + (p.exitText || 'closed') + '.' : p.tp1_done ? 'Profit taken on part; the rest rides with a trailing stop.' : null;
+  if (note) c.text('sans16', note, 44, 470, C.ink2, { max: W - 88 });
+  const age = p.last_seen ? Math.max(0, Math.round((now - p.last_seen) / 1000)) : null;
+  footer(c, 'Simulated paper trade · ' + (!open ? 'final result' : age == null ? 'no price yet, showing entry' : 'price from ' + (age < 90 ? age + 's' : dur(age * 1000)) + ' ago'));
+  return c.png();
+}
+
 // lanes: [{ id, name, equity, start, today, trades, winRate, open }], series: [[t, equity]] for Main, totals
 export function dailyCard({ at, lanes, series, title = 'Daily P&L', note, span = 'today' }) {
-  const W = 900, H = 560, c = frame(W, H, null, at, 'Paper desk');
+  const W = 900, H = 376 + 46 * Math.max(4, lanes.length), c = frame(W, H, null, at, 'Paper desk');
   const main = lanes.find(l => l.id === 'main') || lanes[0];
   const today = lanes.filter(l => l.id !== 'random').reduce((a, l) => a + l.today, 0);
   c.text('mono13', title.toUpperCase(), 44, 96, C.ink3, { spacing: 2 });
   c.text('bold64', signed(today), 44, 118, today >= 0 ? C.up : C.down);
-  c.text('sans16', span + ' across Main, Early and Momentum' + (note ? ' · ' + note : ''), 44, 196, C.ink2, { max: 430 });
+  c.text('sans16', span + ' across every lane except Random' + (note ? ' · ' + note : ''), 44, 196, C.ink2, { max: 430 });
   // Main lane equity chart, right side
   const cx = 500, cy = 96, cw = 356, ch = 120;
   c.text('mono11', 'MAIN LANE · ' + money(main.equity), cx, cy, C.ink3, { spacing: 1.4 });

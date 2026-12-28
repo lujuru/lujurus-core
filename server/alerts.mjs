@@ -2,7 +2,7 @@
 // already in your server. Messages carry the coin, its contract address and the result. They never link to
 // HQ or name it: the pictures say "Paper desk" and nothing else.
 import { bot, cards } from './bots.mjs';
-import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart, REVIEWABLE } from './desk.mjs';
+import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart, REVIEWABLE, exitRules } from './desk.mjs';
 import { tradeCard, dailyCard, signalCard } from './cards.mjs';
 import { reasonText } from './executor.mjs';
 import { setUpChannels, channelId, ownerId } from './channels.mjs';
@@ -99,7 +99,7 @@ export function tradeJob(kind, posId, at = Date.now()) {
     const d = p.decision_id ? db.prepare('SELECT setup, score FROM decisions WHERE id = ?').get(p.decision_id) : null;
     const pnl = side === 'sell' ? p.pnl_usd : null;
     const png = tradeCard(side, p, { at, usd: f.usd || p.cost_usd, pnl, fill: f.fill_price, fraction: p.qty ? f.qty / p.qty : 0.5,
-      reasonText: reasonText(f.reason || p.exit_reason || ''), setup: p.setup || d?.setup, score: p.score ?? d?.score, s: settings() });
+      reasonText: reasonText(f.reason || p.exit_reason || ''), setup: p.setup || d?.setup, score: p.score ?? d?.score, s: exitRules(p.lane, settings()) });
     const col = side === 'buy' ? 0x075abe : side === 'partial' || pnl >= 0 ? 0x027756 : 0xbd3549;
     return { msg: coinBits(p.chain, p.token, p.symbol || 'coin', col), png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
   };
@@ -115,7 +115,7 @@ const coinName = p => String(p.symbol || '').replace(/[^\p{L}\p{N} $._-]/gu, '')
 const pingable = (p, at, user) => p && user && p.lane !== 'random' && Date.now() - at <= 120e3;
 // Same measure as the Brain: the first target reached before the stop is a win, the stop first is a loss.
 export function evidence(p, s = settings()) {
-  if (!p.setup || p.setup === 'none' || p.score == null) return null;
+  if (!p.setup || p.setup === 'none' || p.score == null || p.lane === 'runner') return null;   // Runner repeats Main's buys
   const seen = new Map();
   for (const r of db.prepare(`SELECT chain, token, label FROM decisions WHERE done = 1 AND label IS NOT NULL AND ${REVIEWABLE} AND setup = ? AND score BETWEEN ? AND ? AND at > ? AND at < ? ORDER BY at DESC`)
     .all(p.setup, p.score - 10, p.score + 10, p.opened_at - 30 * 864e5, p.opened_at)) if (!seen.has(r.chain + r.token)) seen.set(r.chain + r.token, r.label);
@@ -170,6 +170,8 @@ function signalJob(decId) {
   };
 }
 
+// A red notice in the alert channel.
+export const notify = (title, description) => enqueue(async () => ({ png: null, filename: 'notice', msg: { embed: { color: 0xbd3549, title, description } } }));
 export function testAlert() { return { queued: enqueue(dailyJob('Test card · Daily P&L')) }; }
 export function alertPreview(kind) {
   const p = db.prepare('SELECT id FROM positions ORDER BY id DESC LIMIT 1').get();
@@ -210,8 +212,7 @@ export function startAlerts() {
   setTimeout(() => { healthWatch().catch(e => console.error('health watch', e.message)); setInterval(() => healthWatch().catch(e => console.error('health watch', e.message)), 60e3).unref(); }, 5 * 60e3).unref();
   // Categories and channels John asked for (channels.mjs).
   if (token) {
-    const notice = (title, description) => enqueue(async () => ({ png: null, filename: 'channel-setup', msg: { embed: { color: 0xbd3549, title, description } } }));
-    const setUp = () => setUpChannels({ kv, token, alertId: alertSettings().channelId, notice })
+    const setUp = () => setUpChannels({ kv, token, alertId: alertSettings().channelId, notice: notify })
       .catch(e => { console.error('channel setup', e.message); return false; })
       .then(done => { if (!done) setTimeout(setUp, 10 * 60e3).unref(); });
     setTimeout(setUp, 20e3).unref();
