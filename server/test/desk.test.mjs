@@ -121,22 +121,25 @@ test('the wins channel gets closed trades with a profit, and nothing else', asyn
   assert.equal(card.to, '555'); assert.equal(card.msg.embed.color, 0x027756); assert.ok(card.png.length > 1000);
   for (const pnl of [-5, 0, 0.001, null]) assert.equal(winJob(add(pnl), Date.now()), null);
 });
-test('a buy pings John once per coin, only when every check is green', async () => {
-  const { buyPing } = await import('../alerts.mjs');
-  const now = Date.now(), names = ['Scanner', 'Basics', 'Chart', 'Safety', 'Story', 'Memory', 'Decision'];
-  const why = steps => +db.prepare('INSERT INTO decisions (at, steps) VALUES (?, ?)').run(now, JSON.stringify(steps)).lastInsertRowid;
-  const green = why(names.map(name => ({ name, state: 'ok' })));
-  const add = (lane, token, sym = 'PSY', d = green) => +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, cost_usd, status, setup, score, decision_id) VALUES (?,'solana',?,?,?,1,40,'open','breakout',78,?)").run(lane, token, sym, now, d).lastInsertRowid;
-  for (const [i, bad] of names.entries()) assert.equal(buyPing(add('main', 'Y' + i, 'YEL', why(names.map(name => ({ name, state: name === bad ? 'warn' : 'ok' })))), now, '77'), null, bad + ' is yellow');
-  assert.equal(buyPing(add('main', 'Y8', 'CUT', why([{ name: 'Decision', state: 'ok' }])), now, '77'), null, 'missing checks are not green');
-  assert.equal(buyPing(add('main', 'Y9', 'NONE', null), now, '77'), null);
-  assert.ok(buyPing(add('early', 'Y0'), now, '77'), 'an earlier yellow buy does not hide a green one');
+test('a buy pings John only on evidence and $10 or more, once per coin', async () => {
+  const { buyPing, winPing } = await import('../alerts.mjs');
+  const now = Date.now();
+  const past = (setup, wins, losses, tag) => { for (let i = 0; i < wins + losses; i++) db.prepare("INSERT INTO decisions (at, chain, token, setup, score, label, done, price, verdict, features, version) VALUES (?,'solana',?,?,78,?,1,1,'BUY','{\"safety\":\"clean\",\"chart\":true}','v')").run(now - 864e5 - i, tag + i, setup, i < wins ? 1 : 0); };
+  past('t-good', 15, 10, 'g'); past('t-bad', 5, 20, 'b'); past('t-few', 10, 0, 'f');
+  for (let i = 0; i < 30; i++) past('t-repeat', 1, 0, 'same');                 // one coin judged 30 times is one result
+  const add = (lane, token, setup = 't-good', cost = 40, sym = 'PSY') => +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, cost_usd, status, setup, score) VALUES (?,'solana',?,?,?,1,?,'open',?,78)").run(lane, token, sym, now, cost, setup).lastInsertRowid;
   const a = add('main', 'P1');
-  assert.deepEqual(buyPing(a, now, '77'), { ping: '77', content: '<@77> Just bought PSY. I think it can go up. All 7 checks are green: breakout setup, score 78 of 100. Paper trade.' });
+  assert.deepEqual(buyPing(a, now, '77'), { ping: '77', content: '<@77> Just bought PSY. I think it can go up: 15 of 25 similar coins hit the first target, and they made money on average after costs. First target: about +$12.80. Paper trade.' });
   assert.equal(buyPing(add('early', 'P1'), now, '77'), null, 'second lane, same coin');
+  for (const setup of ['t-bad', 't-few', 't-repeat', 'none']) assert.equal(buyPing(add('main', 'S' + setup, setup), now, '77'), null, setup);
+  assert.equal(buyPing(add('main', 'P5', 't-good', 20), now, '77'), null, 'target under $10');
   assert.equal(buyPing(add('random', 'P2'), now, '77'), null);
   assert.ok(buyPing(add('main', 'P2'), now, '77'), 'a Random buy does not hide a real one');
   assert.equal(buyPing(a, now - 180e3, '77'), null);
   assert.equal(buyPing(a, now, null), null);
-  assert.ok(!buyPing(add('main', 'P3', '@everyone <@1>'), now, '77').content.slice(5).includes('@'));
+  assert.ok(!buyPing(add('main', 'P3', 't-good', 40, '@everyone <@1>'), now, '77').content.slice(5).includes('@'));
+  const close = (id, pnl) => { db.prepare("UPDATE positions SET status = 'closed', closed_at = ?, pnl_usd = ? WHERE id = ?").run(now, pnl, id); return winPing(id, now, '77'); };
+  assert.equal(close(a, 27.4).content, '<@77> PSY closed with +$27.40 profit. Paper trade.');
+  assert.ok(close(a, 10)); assert.equal(close(a, 9.99), null); assert.equal(close(a, -30), null);
+  assert.equal(close(add('random', 'P9'), 50), null);
 });

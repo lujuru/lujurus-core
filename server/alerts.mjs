@@ -2,7 +2,7 @@
 // already in your server. Messages carry the coin, its contract address and the result. They never link to
 // HQ or name it: the pictures say "Paper desk" and nothing else.
 import { bot, cards } from './bots.mjs';
-import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart } from './desk.mjs';
+import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart, REVIEWABLE } from './desk.mjs';
 import { tradeCard, dailyCard, signalCard } from './cards.mjs';
 import { reasonText } from './executor.mjs';
 import { setUpChannels, channelId, ownerId } from './channels.mjs';
@@ -24,7 +24,7 @@ let me = null, token = null, busy = false;
 const queue = [];
 const usd = n => (n < 0 ? '-$' : '$') + Math.abs(n).toFixed(2);
 
-// The only plain text is the buy ping (buyPing). Each message is the picture card inside an embed. For a coin, the embed's title
+// The only plain text is a ping (buyPing, winPing). Each message is the picture card inside an embed. For a coin, the embed's title
 // is a link to its public DEX Screener chart, the contract address sits in a copy box (tap and hold, or
 // click, to copy it), and link buttons open the chart and the coin's page. Nothing links to HQ.
 const CHART = { solana: 'solana', bsc: 'bsc', base: 'base', robinhood: 'robinhood' };
@@ -104,21 +104,35 @@ export function tradeJob(kind, posId, at = Date.now()) {
     return { msg: coinBits(p.chain, p.token, p.symbol || 'coin', col), png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
   };
 }
-// A buy pings John only when every step of the Analyst's check (the "why" in HQ) is green: Scanner, Basics, Chart,
-// Safety, Story, Memory, Decision. One yellow or red mark means no ping. One ping per coin when several lanes buy it, none for
-// the Random lane (a control group that buys without an opinion), and none once the news is over 2 minutes old.
-const CHECKS = ['Scanner', 'Basics', 'Chart', 'Safety', 'Story', 'Memory', 'Decision'];
-export function allGreen(decisionId) {
-  const d = decisionId && db.prepare('SELECT steps FROM decisions WHERE id = ?').get(decisionId), steps = parse(d && d.steps, []);
-  return CHECKS.every(n => steps.some(x => x.name === n && x.state === 'ok')) && steps.every(x => x.state === 'ok');
+// Pings John. The rule is his (Dec 28): only on evidence, and only when at least $10 is in it.
+//   Buy    similar past coins (same setup, score within 10 points, one result per coin, last 30 days) made money on
+//          average after costs, and this buy is worth $10 or more at its first target. Too few results means no ping.
+//   Sale   the whole trade closed with a profit of $10 or more.
+// One buy ping per coin when several lanes buy it. None for the Random lane (a control group that buys without an
+// opinion), and none once the news is over 2 minutes old.
+export const PING_USD = 10, SIMILAR = 20;
+const coinName = p => String(p.symbol || '').replace(/[^\p{L}\p{N} $._-]/gu, '').slice(0, 30) || 'a coin';
+const pingable = (p, at, user) => p && user && p.lane !== 'random' && Date.now() - at <= 120e3;
+// Same measure as the Brain: the first target reached before the stop is a win, the stop first is a loss.
+export function evidence(p, s = settings()) {
+  if (!p.setup || p.setup === 'none' || p.score == null) return null;
+  const seen = new Map();
+  for (const r of db.prepare(`SELECT chain, token, label FROM decisions WHERE done = 1 AND label IS NOT NULL AND ${REVIEWABLE} AND setup = ? AND score BETWEEN ? AND ? AND at > ? AND at < ? ORDER BY at DESC`)
+    .all(p.setup, p.score - 10, p.score + 10, p.opened_at - 30 * 864e5, p.opened_at)) if (!seen.has(r.chain + r.token)) seen.set(r.chain + r.token, r.label);
+  const all = [...seen.values()], n = all.length, wins = all.filter(x => x === 1).length, losses = all.filter(x => x === 0).length, cost = 2 * s.feePct + 2 * s.slipPct;
+  return { n, wins, average: n ? (wins * s.tp1Pct - losses * s.stopLossPct) / n - cost : 0, target: p.cost_usd * (s.tp1Pct - cost) / 100 };
 }
+const worthIt = p => { const e = evidence(p); return e && e.n >= SIMILAR && e.average > 0 && e.target >= PING_USD ? e : null; };
 export function buyPing(posId, at, user = kv.get('ping-user', null)) {
   const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
-  if (!p || !user || p.lane === 'random' || Date.now() - at > 120e3 || !allGreen(p.decision_id)) return null;
-  if (db.prepare("SELECT decision_id FROM positions WHERE chain = ? AND token = ? AND lane != 'random' AND id < ? AND opened_at > ?").all(p.chain, p.token, p.id, p.opened_at - 30 * 60e3).some(x => allGreen(x.decision_id))) return null;
-  const why = [p.setup && p.setup !== 'none' ? p.setup + ' setup' : LANES[p.lane]?.name + ' lane', p.score != null ? `score ${Math.round(p.score)} of 100` : null].filter(Boolean).join(', ');
-  const coin = String(p.symbol || 'a coin').replace(/[^\p{L}\p{N} $._-]/gu, '').slice(0, 30) || 'a coin';
-  return { ping: user, content: `<@${user}> Just bought ${coin}. I think it can go up. All 7 checks are green: ${why}. Paper trade.` };
+  if (!pingable(p, at, user)) return null;
+  const e = worthIt(p);
+  if (!e || db.prepare("SELECT * FROM positions WHERE chain = ? AND token = ? AND lane != 'random' AND id < ? AND opened_at > ?").all(p.chain, p.token, p.id, p.opened_at - 30 * 60e3).some(worthIt)) return null;
+  return { ping: user, content: `<@${user}> Just bought ${coinName(p)}. I think it can go up: ${e.wins} of ${e.n} similar coins hit the first target, and they made money on average after costs. First target: about +${usd(e.target)}. Paper trade.` };
+}
+export function winPing(posId, at, user = kv.get('ping-user', null)) {
+  const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
+  return pingable(p, at, user) && p.pnl_usd >= PING_USD ? { ping: user, content: `<@${user}> ${coinName(p)} closed with +${usd(p.pnl_usd)} profit. Paper trade.` } : null;
 }
 const buyJob = (posId, at) => async () => {
   const card = await tradeJob('buy', posId, at)();
@@ -127,7 +141,10 @@ const buyJob = (posId, at) => async () => {
 // The wins channel gets a second copy of the card when a whole trade closed with a profit, part-sales included.
 export function winJob(posId, at) {
   const to = channelId(kv, 'wins'), p = to && db.prepare('SELECT pnl_usd FROM positions WHERE id = ?').get(posId);
-  return p && p.pnl_usd >= 0.005 ? async () => ({ ...await tradeJob('sell', posId, at)(), to }) : null;
+  return p && p.pnl_usd >= 0.005 ? async () => {
+    const card = await tradeJob('sell', posId, at)();
+    return { ...card, to, msg: { ...card.msg, ...winPing(posId, at) } };
+  } : null;
 }
 function short(n) { n = +n || 0; return n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : n.toFixed(0); }
 
