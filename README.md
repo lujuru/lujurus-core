@@ -17,5 +17,6 @@ Code for John's own server (Oracle Cloud Always Free: 4 Arm cores, 24 GB memory,
 ## Discord channels
 - `server/channels.mjs` makes categories and channels, and moves channels, with the bot's own token. Add a job to `JOBS` and push; the server runs it once within about 3 minutes. The bot's role needs Manage Channels.
 - `wins` gets a copy of every sale card where the whole trade closed with a profit. All cards still go to the alert channel.
+- A buy pings the server's owner only when all seven Analyst checks are green (`buyPing` in `server/alerts.mjs`). Other buys post without a ping. Alerts check for new fills every second.
 - New channels copy the alert channel's permissions.
 - It never deletes or renames. If a job cannot finish, it says why once in the alert channel and keeps trying.

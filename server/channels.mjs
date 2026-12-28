@@ -24,8 +24,8 @@ export function pick(channels, word, alertId) {
   throw new Error(hits.length ? `More than one channel has "${word}" in its name, so none was moved.` : `No text channel has "${word}" in its name.`);
 }
 
-export async function runJob(job, { token, alertId, request = fetch }) {
-  const call = async (method, path, body) => {
+function caller(token, request = fetch) {
+  return async (method, path, body) => {
     const r = await request(API + path, { method, headers: { Authorization: 'Bot ' + token, 'User-Agent': 'DiscordBot (lujurus-core, 1.0)', 'Content-Type': 'application/json' }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(15000) });
     const j = await r.json().catch(() => ({}));
     if (r.ok) return j;
@@ -33,6 +33,17 @@ export async function runJob(job, { token, alertId, request = fetch }) {
     if (r.status === 403) throw new Error('The bot needs the Manage Channels permission, and must be able to see the channel.');
     throw new Error(`Discord said ${r.status}${j.message ? ': ' + j.message : ''}`);
   };
+}
+
+// The user id of whoever owns the server the alert channel is in: John, so buys can ping him.
+export async function ownerId({ token, alertId, request }) {
+  const call = caller(token, request);
+  const { guild_id } = await call('GET', '/channels/' + alertId);
+  return (await call('GET', '/guilds/' + guild_id)).owner_id;
+}
+
+export async function runJob(job, { token, alertId, request }) {
+  const call = caller(token, request);
   const { guild_id: guild } = await call('GET', '/channels/' + alertId);
   if (!guild) throw new Error('The alert channel is not in a server.');
   const channels = await call('GET', `/guilds/${guild}/channels`);

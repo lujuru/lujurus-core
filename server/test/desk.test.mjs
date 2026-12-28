@@ -121,3 +121,22 @@ test('the wins channel gets closed trades with a profit, and nothing else', asyn
   assert.equal(card.to, '555'); assert.equal(card.msg.embed.color, 0x027756); assert.ok(card.png.length > 1000);
   for (const pnl of [-5, 0, 0.001, null]) assert.equal(winJob(add(pnl), Date.now()), null);
 });
+test('a buy pings John once per coin, only when every check is green', async () => {
+  const { buyPing } = await import('../alerts.mjs');
+  const now = Date.now(), names = ['Scanner', 'Basics', 'Chart', 'Safety', 'Story', 'Memory', 'Decision'];
+  const why = steps => +db.prepare('INSERT INTO decisions (at, steps) VALUES (?, ?)').run(now, JSON.stringify(steps)).lastInsertRowid;
+  const green = why(names.map(name => ({ name, state: 'ok' })));
+  const add = (lane, token, sym = 'PSY', d = green) => +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, cost_usd, status, setup, score, decision_id) VALUES (?,'solana',?,?,?,1,40,'open','breakout',78,?)").run(lane, token, sym, now, d).lastInsertRowid;
+  for (const [i, bad] of names.entries()) assert.equal(buyPing(add('main', 'Y' + i, 'YEL', why(names.map(name => ({ name, state: name === bad ? 'warn' : 'ok' })))), now, '77'), null, bad + ' is yellow');
+  assert.equal(buyPing(add('main', 'Y8', 'CUT', why([{ name: 'Decision', state: 'ok' }])), now, '77'), null, 'missing checks are not green');
+  assert.equal(buyPing(add('main', 'Y9', 'NONE', null), now, '77'), null);
+  assert.ok(buyPing(add('early', 'Y0'), now, '77'), 'an earlier yellow buy does not hide a green one');
+  const a = add('main', 'P1');
+  assert.deepEqual(buyPing(a, now, '77'), { ping: '77', content: '<@77> Just bought PSY. I think it can go up. All 7 checks are green: breakout setup, score 78 of 100. Paper trade.' });
+  assert.equal(buyPing(add('early', 'P1'), now, '77'), null, 'second lane, same coin');
+  assert.equal(buyPing(add('random', 'P2'), now, '77'), null);
+  assert.ok(buyPing(add('main', 'P2'), now, '77'), 'a Random buy does not hide a real one');
+  assert.equal(buyPing(a, now - 180e3, '77'), null);
+  assert.equal(buyPing(a, now, null), null);
+  assert.ok(!buyPing(add('main', 'P3', '@everyone <@1>'), now, '77').content.slice(5).includes('@'));
+});

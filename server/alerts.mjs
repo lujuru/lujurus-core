@@ -5,7 +5,7 @@ import { bot, cards } from './bots.mjs';
 import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart } from './desk.mjs';
 import { tradeCard, dailyCard, signalCard } from './cards.mjs';
 import { reasonText } from './executor.mjs';
-import { setUpChannels, channelId } from './channels.mjs';
+import { setUpChannels, channelId, ownerId } from './channels.mjs';
 
 const API = 'https://discord.com/api/v10';
 export const ALERT_DEFAULTS = { on: true, channelId: '1583180536955015351', buys: true, sells: true, partials: true, signals: false, daily: true, dailyHour: 20, health: true };
@@ -24,7 +24,7 @@ let me = null, token = null, busy = false;
 const queue = [];
 const usd = n => (n < 0 ? '-$' : '$') + Math.abs(n).toFixed(2);
 
-// No plain text in the channel: each message is the picture card inside an embed. For a coin, the embed's title
+// The only plain text is the buy ping (buyPing). Each message is the picture card inside an embed. For a coin, the embed's title
 // is a link to its public DEX Screener chart, the contract address sits in a copy box (tap and hold, or
 // click, to copy it), and link buttons open the chart and the coin's page. Nothing links to HQ.
 const CHART = { solana: 'solana', bsc: 'bsc', base: 'base', robinhood: 'robinhood' };
@@ -38,7 +38,7 @@ function coinBits(chain, token, symbol, color) {
 async function send(msg, png, filename, to = alertSettings().channelId) {
   if (!token) throw new Error('DISCORD_TOKEN is not set on the server');
   const fd = new FormData();
-  fd.append('payload_json', JSON.stringify({ embeds: [{ ...(msg.embed || {}), ...(png ? { image: { url: 'attachment://' + filename } } : {}) }], components: msg.components || [], allowed_mentions: { parse: [] }, attachments: png ? [{ id: 0, filename }] : [] }));
+  fd.append('payload_json', JSON.stringify({ content: msg.content || '', embeds: [{ ...(msg.embed || {}), ...(png ? { image: { url: 'attachment://' + filename } } : {}) }], components: msg.components || [], allowed_mentions: { parse: [], users: msg.ping ? [msg.ping] : [] }, attachments: png ? [{ id: 0, filename }] : [] }));
   if (png) fd.append('files[0]', new Blob([png], { type: 'image/png' }), filename);
   const r = await fetch(`${API}/channels/${to}/messages`, { method: 'POST', headers: { Authorization: 'Bot ' + token, 'User-Agent': 'DiscordBot (paper-desk, 1.0)' }, body: fd, signal: AbortSignal.timeout(15000) });
   if (r.status === 429) { const j = await r.json().catch(() => ({})); const e = new Error('Discord asked to wait'); e.wait = (j.retry_after || 5) * 1000; throw e; }
@@ -55,9 +55,9 @@ async function send(msg, png, filename, to = alertSettings().channelId) {
 }
 
 const capacity = 40;
-function enqueue(job) {
+function enqueue(job, first = false) {
   if (queue.length >= capacity) return false;
-  queue.push(job);
+  if (first) queue.splice(busy ? 1 : 0, 0, job); else queue.push(job);   // place 0 is being sent
   pump().catch(e => me.fail(e, 'Alert queue interrupted'));
   return true;
 }
@@ -77,7 +77,7 @@ async function pump() {
         }
         queue.shift(); kv.set('alert-error', { at: Date.now(), text: e.message }); me.fail(e, 'Could not post a card to Discord');
       }
-      await new Promise(r => setTimeout(r, 2000));
+      await new Promise(r => setTimeout(r, 1000));
     }
   } finally { busy = false; }
 }
@@ -104,6 +104,26 @@ export function tradeJob(kind, posId, at = Date.now()) {
     return { msg: coinBits(p.chain, p.token, p.symbol || 'coin', col), png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
   };
 }
+// A buy pings John only when every step of the Analyst's check (the "why" in HQ) is green: Scanner, Basics, Chart,
+// Safety, Story, Memory, Decision. One yellow or red mark means no ping. One ping per coin when several lanes buy it, none for
+// the Random lane (a control group that buys without an opinion), and none once the news is over 2 minutes old.
+const CHECKS = ['Scanner', 'Basics', 'Chart', 'Safety', 'Story', 'Memory', 'Decision'];
+export function allGreen(decisionId) {
+  const d = decisionId && db.prepare('SELECT steps FROM decisions WHERE id = ?').get(decisionId), steps = parse(d && d.steps, []);
+  return CHECKS.every(n => steps.some(x => x.name === n && x.state === 'ok')) && steps.every(x => x.state === 'ok');
+}
+export function buyPing(posId, at, user = kv.get('ping-user', null)) {
+  const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
+  if (!p || !user || p.lane === 'random' || Date.now() - at > 120e3 || !allGreen(p.decision_id)) return null;
+  if (db.prepare("SELECT decision_id FROM positions WHERE chain = ? AND token = ? AND lane != 'random' AND id < ? AND opened_at > ?").all(p.chain, p.token, p.id, p.opened_at - 30 * 60e3).some(x => allGreen(x.decision_id))) return null;
+  const why = [p.setup && p.setup !== 'none' ? p.setup + ' setup' : LANES[p.lane]?.name + ' lane', p.score != null ? `score ${Math.round(p.score)} of 100` : null].filter(Boolean).join(', ');
+  const coin = String(p.symbol || 'a coin').replace(/[^\p{L}\p{N} $._-]/gu, '').slice(0, 30) || 'a coin';
+  return { ping: user, content: `<@${user}> Just bought ${coin}. I think it can go up. All 7 checks are green: ${why}. Paper trade.` };
+}
+const buyJob = (posId, at) => async () => {
+  const card = await tradeJob('buy', posId, at)();
+  return { ...card, msg: { ...card.msg, ...buyPing(posId, at) } };
+};
 // The wins channel gets a second copy of the card when a whole trade closed with a profit, part-sales included.
 export function winJob(posId, at) {
   const to = channelId(kv, 'wins'), p = to && db.prepare('SELECT pnl_usd FROM positions WHERE id = ?').get(posId);
@@ -178,21 +198,25 @@ export function startAlerts() {
       .catch(e => { console.error('channel setup', e.message); return false; })
       .then(done => { if (!done) setTimeout(setUp, 10 * 60e3).unref(); });
     setTimeout(setUp, 20e3).unref();
+    const findOwner = () => ownerId({ token, alertId: alertSettings().channelId }).then(id => kv.set('ping-user', id))
+      .catch(e => { console.error('ping user', e.message); setTimeout(findOwner, 10 * 60e3).unref(); });
+    if (!kv.get('ping-user', null)) setTimeout(findOwner, 5e3).unref();
   }
   // Start from now: never flood the channel with old trades.
   // One card by itself after this update, so John can see alerts reach Discord without pressing anything.
   // It shows the real results so far. Sent once; a later restart does not repeat it.
   if (token && !kv.get('alert-hello-2', false)) { kv.set('alert-hello-2', true); setTimeout(() => enqueue(dailyJob('Paper desk results so far', true)), 45e3).unref(); }
   if (kv.get('alert-last', null) == null) kv.set('alert-last', db.prepare('SELECT COALESCE(MAX(id),0) m FROM events').get().m);
+  let tick = 0;
   setInterval(() => {
-    const a = alertSettings();
-    if (!a.on || !token) { me.beat(!token ? 'No Discord token on the server' : 'Alerts are off'); return; }
+    const a = alertSettings(), report = tick++ % 10 === 0;
+    if (!a.on || !token) { if (report) me.beat(!token ? 'No Discord token on the server' : 'Alerts are off'); return; }
     let last = kv.get('alert-last', 0);
     const rows = db.prepare("SELECT * FROM events WHERE id > ? AND kind IN ('buy','sell','partial','signal') ORDER BY id LIMIT 20").all(last);
     for (const e of rows) {
       if (queue.length >= capacity - 1) break; // A win needs two places. Keep the cursor before unscheduled alerts.
       last = e.id;
-      if (e.kind === 'buy' && a.buys && e.ref) enqueue(tradeJob('buy', +e.ref, e.at));
+      if (e.kind === 'buy' && a.buys && e.ref) enqueue(buyJob(+e.ref, e.at), true);
       else if (e.kind === 'sell' && e.ref) {
         if (a.sells) enqueue(tradeJob('sell', +e.ref, e.at));
         const win = winJob(+e.ref, e.at);
@@ -206,6 +230,6 @@ export function startAlerts() {
     const dayKey = etDay();
     if (a.daily && etParts().h === a.dailyHour && kv.get('alert-daily', '') !== dayKey) { if (enqueue(dailyJob())) kv.set('alert-daily', dayKey); }
     const err = kv.get('alert-error', null);
-    if (!err) me.beat(`Watching for trades · channel …${a.channelId.slice(-4)}`);
-  }, 10e3).unref();
+    if (!err && report) me.beat(`Watching for trades · channel …${a.channelId.slice(-4)}`);
+  }, 1e3).unref();   // a fill reaches Discord within a second or two
 }
