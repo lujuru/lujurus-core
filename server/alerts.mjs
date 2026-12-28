@@ -2,13 +2,12 @@
 // already in your server. Messages carry the coin, its contract address and the result. They never link to
 // HQ or name it: the pictures say "Paper desk" and nothing else.
 import { bot, cards } from './bots.mjs';
-import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart, exitRules } from './desk.mjs';
+import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart, exitRules, parse } from './desk.mjs';
 import { barOf, tradeCard, dailyCard, signalCard, sheet, money, signed } from './cards.mjs';
 import { startAftermath } from './aftermath.mjs';
 import { startStudy, report } from './study.mjs';
 import { keep, backfill } from './posts.mjs';
 import { startDebriefs, lessonsCard } from './debrief.mjs';
-import { buyingMessage } from './buying.mjs';
 import { asFile } from './pictures.mjs';
 import { drawn } from './drawing.mjs';
 import { reasonText } from './executor.mjs';
@@ -17,7 +16,6 @@ import { setUpChannels, channelId, ownerId } from './channels.mjs';
 
 const API = 'https://discord.com/api/v10';
 export const ALERT_DEFAULTS = { on: true, channelId: '1583180536955015351', buys: true, sells: true, partials: true, signals: false, daily: true, dailyHour: 20, health: true };
-const parse = (x, d) => { try { return x ? JSON.parse(x) : d; } catch { return d; } };
 export const alertSettings = () => ({ ...ALERT_DEFAULTS, ...kv.get('alerts', {}) });
 export function saveAlerts(b) {
   const cur = alertSettings(), out = { ...cur };
@@ -30,16 +28,13 @@ export function saveAlerts(b) {
 
 let me = null, token = null, busy = false;
 const queue = [];
-const usd = n => (n < 0 ? '-$' : '$') + Math.abs(n).toFixed(2);
 
 // The only plain text is a ping (buyPing, winPing). Everything else is a picture card, with a side bar in that picture's color.
 // "Copy address" answers with a message that holds only the address, which is easy to copy on a phone.
 // Link buttons open the chart and the coin's page. Nothing links to HQ.
 export const copyButton = token => ({ type: 2, style: 1, label: 'Copy address', custom_id: 'copy:' + token });
-const CHART = { solana: 'solana', bsc: 'bsc', base: 'base', robinhood: 'robinhood', ethereum: 'ethereum' };
 function coinBits(chain, token) {
-  const chart = `https://dexscreener.com/${CHART[chain] || chain}/${token}`;
-  const btn = [copyButton(token), { type: 2, style: 5, label: 'Chart', url: chart }];
+  const btn = [copyButton(token), { type: 2, style: 5, label: 'Chart', url: `https://dexscreener.com/${chain}/${token}` }];
   if (chain === 'solana') btn.push({ type: 2, style: 5, label: 'Solscan', url: `https://solscan.io/token/${token}` });
   if (chain === 'solana' && /pump$/i.test(token)) btn.push({ type: 2, style: 5, label: 'pump.fun', url: `https://pump.fun/coin/${token}` });
   return { chain, token, components: [{ type: 1, components: btn }] };
@@ -130,11 +125,11 @@ export function buyPing(posId, at, user = kv.get('ping-user', null)) {
   const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
   if (!pingable(p, at, user) || p.lane === 'random') return null;
   if (db.prepare("SELECT 1 FROM positions WHERE chain = ? AND token = ? AND lane != 'random' AND id < ? AND opened_at > ?").get(p.chain, p.token, p.id, p.opened_at - 30 * 60e3)) return null;
-  return { ping: user, content: `<@${user}> I bought ${coinName(p)}.${p.conviction ? ` Conviction buy: ${usd(p.first_usd)}.` : ''}` };
+  return { ping: user, content: `<@${user}> I bought ${coinName(p)}.${p.conviction ? ` Conviction buy: ${money(p.first_usd)}.` : ''}` };
 }
 export function winPing(posId, at, user = kv.get('ping-user', null)) {
   const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
-  return pingable(p, at, user) && p.pnl_usd >= 0.005 ? { ping: user, content: `<@${user}> I sold ${coinName(p)} for +${usd(p.pnl_usd)}.` } : null;
+  return pingable(p, at, user) && p.pnl_usd >= 0.005 ? { ping: user, content: `<@${user}> I sold ${coinName(p)} for ${signed(p.pnl_usd)}.` } : null;
 }
 // The call goes to the wins channel. Until that channel exists, the ping goes with the card in the main one.
 const buyJob = (posId, at) => async () => {
@@ -190,11 +185,6 @@ export function noticeJob(title, description, good = false) {
 const asLog = job => Object.assign(async () => ({ ...await job(), to: channelId(kv, 'logs') || undefined }), { sent: job.sent });
 export const notify = (title, description, good) => enqueue(asLog(noticeJob(title, description, good)));
 export function testAlert() { return { queued: enqueue(asLog(dailyJob('Test card · Daily P&L'))) }; }
-export async function alertPreview(kind) {
-  const p = db.prepare('SELECT id FROM positions ORDER BY id DESC LIMIT 1').get();
-  const x = await (kind === 'trade' && p ? tradeJob('buy', p.id) : dailyJob())();
-  return { ...x, png: (await drawn(x.png))[0] };
-}
 export function alertStatus() { return { settings: alertSettings(), token: !!token, lastSent: kv.get('alert-sent', null), lastError: kv.get('alert-error', null), queued: queue.length }; }
 
 // Health watch: every bot on this server (trade desk, research, holdings, Discord collector) sends heartbeats. If one
@@ -237,16 +227,11 @@ export function startAlerts() {
       .catch(e => { console.error('ping user', e.message); setTimeout(findOwner, 10 * 60e3).unref(); });
     if (!kv.get('ping-user', null)) setTimeout(findOwner, 5e3).unref();
   }
-  // John asked on Dec 28 why it buys less. One report, sent once; /bots shows the same any time.
-  if (token && !kv.get('buying-sent', false)) setTimeout(() => enqueue(asLog(Object.assign(async () => { const m = buyingMessage(); return { png: m.files, filename: 'buying.png', msg: { alt: m.alt } }; }, { sent: () => kv.set('buying-sent', true) }))), 60e3).unref();
   try { backfill([() => { const c = lessonsCard(); return c.n ? c : null; }, () => kv.get('study-sent', false) ? { files: report().files } : null]); } catch (e) { console.error('older posts', e.message); }
   startDebriefs({ post: c => token && enqueue(asLog(async () => ({ png: c.files, filename: 'diary.png', msg: { alt: c.alt, ...(c.token ? coinBits(c.chain, c.token) : {}) } }))) });
   startStudy({ post: token ? (r, sent) => enqueue(asLog(Object.assign(async () => ({ png: r.files, filename: 'long-look.png', msg: { alts: r.alts } }), { sent }))) : null });
   if (token) startAftermath({ post: (cards, sent) => enqueue(asLog(Object.assign(async () => ({ png: cards(), filename: 'after-the-sale.png', msg: {} }), { sent }))) });
   // Start from now: never flood the channel with old trades.
-  // One card by itself after this update, so John can see alerts reach Discord without pressing anything.
-  // It shows the real results so far. Sent once; a later restart does not repeat it.
-  if (token && !kv.get('alert-hello-2', false)) { kv.set('alert-hello-2', true); setTimeout(() => enqueue(asLog(dailyJob('Paper desk results so far', true))), 45e3).unref(); }
   if (kv.get('alert-last', null) == null) kv.set('alert-last', db.prepare('SELECT COALESCE(MAX(id),0) m FROM events').get().m);
   let tick = 0;
   setInterval(() => {

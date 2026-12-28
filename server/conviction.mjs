@@ -4,13 +4,12 @@
 //   Adding           each time a coin is another 15% above the last buy, put in $30 more, at most 3 times, before profit is taken.
 //                    The stop moves up with every add, so the planned loss stays about what the first buy risked.
 // This is a best guess. No past result shows yet that these coins do better, so the diary keeps conviction trades apart.
-import { db, kv, lane, etDayStart } from './desk.mjs';
+import { db, kv, lane, etDayStart, parse } from './desk.mjs';
 import { holdPoints } from './study.mjs';
 import { fromTrades } from './hold.mjs';
 
 export const MOST = 250;   // dollars in one coin, whatever the settings say
-const parse = t => { try { return JSON.parse(t || '{}') || {}; } catch { return {}; } };
-const features = id => id ? parse(db.prepare('SELECT features FROM decisions WHERE id = ?').get(id)?.features) : {};
+const features = id => id ? parse(db.prepare('SELECT features FROM decisions WHERE id = ?').get(id)?.features, {}) : {};
 
 // d: the decision. Returns { ok, usd, why: [], missing: [] }.
 export function conviction(d, f, s) {
@@ -52,7 +51,7 @@ export function addMore(p, price, liq, d, s, now = Date.now()) {
   if (!(n >= 30 && h.buys / n >= 0.52) || !(+d?.priceChange?.h1 > 0)) return no('buyers are not ahead');
   if (!(liq >= s.minLiquidity) || (p.entry_liq && liq < p.entry_liq * 0.9)) return no('the pool shrank');
   if (features(p.decision_id).safety !== 'clean') return no('safety was not clean');
-  const newer = db.prepare('SELECT features FROM decisions WHERE chain = ? AND token = ? ORDER BY id DESC LIMIT 1').get(p.chain, p.token), f = parse(newer?.features);
+  const newer = db.prepare('SELECT features FROM decisions WHERE chain = ? AND token = ? ORDER BY id DESC LIMIT 1').get(p.chain, p.token), f = parse(newer?.features, {});
   if (f.blocked || (newer && f.safety !== 'clean')) return no('a newer check found a problem');
   if (kv.get('daystop-' + p.lane) === etDayStart()) return no('daily loss limit reached');
   const L = lane(p.lane, s), wait = db.prepare("SELECT COALESCE(SUM(usd),0) n FROM orders WHERE lane = ? AND side = 'buy' AND status = 'pending'").get(p.lane).n;

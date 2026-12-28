@@ -1,9 +1,8 @@
 // Why the desk is or is not buying: the last 24 hours, against the week before. Shown under /bots.
 // Every coin counts once, at the check where it got furthest. It only reads.
-import { db, kv, settings, running, LANES, etDayStart, exitRules, NOT_OLD } from './desk.mjs';
-import { sheet } from './cards.mjs';
+import { db, kv, settings, running, LANES, etDayStart, exitRules, NOT_OLD, parse } from './desk.mjs';
 
-const DAY = 864e5, parse = (x, d) => { try { return x ? JSON.parse(x) : d; } catch { return d; } };
+const DAY = 864e5;
 const REASONS = { chart: 'No chart yet', spike: 'Spiking, or already ran too far', safety: 'Failed the safety check', wait: 'Safety check did not load', setup: 'Good score, no clean entry', bench: 'Setup benched by the Brain', brain: 'Score lowered by the Brain', score: 'Score too low', limit: 'Wanted, but a limit said no', basics: 'Too small, thin or old', bought: 'Bought' };
 const RANK = ['basics', 'chart', 'spike', 'safety', 'wait', 'score', 'brain', 'setup', 'bench', 'limit', 'bought'];
 export function gate(d, s) {
@@ -43,7 +42,3 @@ export function buyingBlocks(b = buying()) {
     b.lost.length && { head: 'Limits that said no' }, b.lost.length && { rows: b.lost.map(([k, n]) => [k[0].toUpperCase() + k.slice(1), String(n)]) }];
 }
 export const buyingText = b => `Last 24 hours: ${b.checked} coins checked (usual ${b.usualChecked == null ? 'unknown' : Math.round(b.usualChecked)}), ${b.bought} bought (usual ${b.usualBought == null ? 'unknown' : b.usualBought.toFixed(1)}), ${b.random} by Random. Desk ${b.on ? 'on' : 'off'}. ${b.stopped.length ? 'Loss limit: ' + b.stopped.join(', ') + '. ' : ''}${b.benched.length ? 'Benched: ' + b.benched.join(', ') + '. ' : ''}${b.reasons.map(([k, n]) => `${k} ${n}`).join('; ')}. ${b.lost.map(([k, n]) => `${k} ${n}`).join('; ')}`;
-export function buyingMessage(now = Date.now()) {
-  const b = buying(now);
-  return { files: sheet({ kicker: 'Paper desk', title: b.on ? 'The bot is running' : 'The bot is switched off', at: now, foot: `Each coin counts once · buys need a score of ${b.minScore}`, blocks: buyingBlocks(b) }), alt: buyingText(b) };
-}

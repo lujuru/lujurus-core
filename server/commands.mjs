@@ -10,7 +10,7 @@ import { asFile } from './pictures.mjs';
 import { drawn } from './drawing.mjs';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { db, kv, settings, laneStats, LANES, pairs, CHAINS, OLD_MAX_DAYS, etStamp } from './desk.mjs';
+import { db, kv, settings, laneStats, LANES, pairs, CHAINS, OLD_MAX_DAYS, etStamp, parse } from './desk.mjs';
 import { barOf, positionCard, coinLabel, sheet, colors as C, sinceText, signed, pct, short, money } from './cards.mjs';
 import { positionOut, DESK_BOTS } from './bridge.mjs';
 import { bot, cards } from './bots.mjs';
@@ -38,7 +38,6 @@ let publicKey = null, me = null;
 
 /* ---------- what the messages say ----------
    Every answer is { files: pictures, alt: the same in a few words, components }. */
-const parse = (x, d) => { try { return x ? JSON.parse(x) : d; } catch { return d; } };
 const clip = (s, n) => { s = String(s ?? ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 const laneName = id => LANES[id]?.name || id;
 const row = (...components) => ({ type: 1, components });

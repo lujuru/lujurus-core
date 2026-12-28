@@ -9,7 +9,7 @@
 //   New coins still have to pass the Analyst's age, liquidity and safety checks before anything is bought.
 //   Every minute it refreshes price, liquidity, volume and buyer/seller counts for the whole pool and keeps
 //   its own price history per coin, so the Analyst can see the move without waiting for a chart warm-up.
-//   Coins that drop off every list for 6 hours leave the pool, unless the Trader holds them.
+//   Coins that drop off every list for 6 hours leave the pool, unless a lane holds them.
 import { bot, post } from './bots.mjs';
 import { db, get, pairs, settings, running, log, CHAINS, num, wakingUp, OLD_MAX_DAYS } from './desk.mjs';
 
@@ -27,6 +27,14 @@ export function startScanner() {
   me = bot('scanner', { name: 'Scanner', does: 'Finds coins people are paying attention to (DEX Screener boosts, profiles, takeovers and GeckoTerminal trending) and keeps live prices on them.' });
   setTimeout(round, 8e3);
   setInterval(round, ROUND).unref();
+}
+
+// One GeckoTerminal list as { token, liq, born }. Empty when it does not answer.
+async function pools(chain, path, what) {
+  try {
+    const j = await get(`https://api.geckoterminal.com/api/v2/networks/${CHAINS[chain].gecko}/${path}`, 'gecko', me);
+    return (j.data || []).flatMap(p => { const id = p.relationships?.base_token?.data?.id; return id ? [{ token: id.slice(id.indexOf('_') + 1), liq: +p.attributes?.reserve_in_usd, born: Date.parse(p.attributes?.pool_created_at) }] : []; });
+  } catch (e) { if (!e.budget && !e.refused) me.fail(e, `GeckoTerminal ${what} did not answer`); return []; }
 }
 
 async function discover(s) {
@@ -47,39 +55,14 @@ async function discover(s) {
       catch (e) { if (!e.refused && !e.budget) me.fail(e, 'A DEX Screener list did not answer'); }
     }
   }
-  {
-    for (const chain of turn(lastTrend, s.chains, TREND_EVERY, now)) {
-      try {
-        const j = await get(`https://api.geckoterminal.com/api/v2/networks/${CHAINS[chain].gecko}/trending_pools?page=1`, 'gecko', me);
-        for (const p of j.data || []) {
-          const id = p.relationships && p.relationships.base_token && p.relationships.base_token.data && p.relationships.base_token.data.id;
-          if (id) add(chain, id.slice(id.indexOf('_') + 1), 'trending', { trending: true });
-        }
-      } catch (e) { if (!e.budget && !e.refused) me.fail(e, 'GeckoTerminal trending did not answer'); }
-    }
-  }
-  {
-    for (const chain of turn(lastNew, s.chains, NEW_EVERY, now)) {
-      try {
-        const j = await get(`https://api.geckoterminal.com/api/v2/networks/${CHAINS[chain].gecko}/new_pools?page=1`, 'gecko', me);
-        for (const p of j.data || []) {
-          const a = p.attributes || {}, id = p.relationships && p.relationships.base_token && p.relationships.base_token.data && p.relationships.base_token.data.id;
-          if (id && +a.reserve_in_usd >= s.minLiquidity / 2) add(chain, id.slice(id.indexOf('_') + 1), 'new pool', { fresh: true });
-        }
-      } catch (e) { if (!e.budget && !e.refused) me.fail(e, 'GeckoTerminal new pools did not answer'); }
-    }
-  }
+  for (const chain of turn(lastTrend, s.chains, TREND_EVERY, now)) for (const p of await pools(chain, 'trending_pools?page=1', 'trending')) add(chain, p.token, 'trending', { trending: true });
+  for (const chain of turn(lastNew, s.chains, NEW_EVERY, now)) for (const p of await pools(chain, 'new_pools?page=1', 'new pools')) if (p.liq >= s.minLiquidity / 2) add(chain, p.token, 'new pool', { fresh: true });
   // The pools with the most trades today on a whole chain: PancakeSwap, Uniswap, Aerodrome, pump.fun and every other exchange or
   // launchpad there. One page of 20 a minute, chains in turn: 5 pages of busiest pools, then each launchpad's own list. This is how a coin nobody paid to promote is still found.
   for (const chain of turn(lastBusy, s.chains, 55e3, now)) {
     const pads = PADS[chain] || [], page = busyPage[chain] = (busyPage[chain] || 0) % (BUSY_PAGES + pads.length) + 1, pad = pads[page - BUSY_PAGES - 1];
-    try {
-      const j = await get(`https://api.geckoterminal.com/api/v2/networks/${CHAINS[chain].gecko}/${pad ? `dexes/${pad}/pools?page=1&sort=h24_volume_usd_desc` : `pools?page=${page}&sort=h24_tx_count_desc`}`, 'gecko', me);
-      for (const p of j.data || []) {
-        const a = p.attributes || {}, id = p.relationships?.base_token?.data?.id, born = Date.parse(a.pool_created_at);
-        if (id && +a.reserve_in_usd >= s.minLiquidity / 2 && !(now - born > OLD_MAX_DAYS * 864e5)) add(chain, id.slice(id.indexOf('_') + 1), pad ? 'launchpad' : 'busy pool');
-      }
-    } catch (e) { if (!e.budget && !e.refused) me.fail(e, 'GeckoTerminal busiest pools did not answer'); }
+    for (const p of await pools(chain, pad ? `dexes/${pad}/pools?page=1&sort=h24_volume_usd_desc` : `pools?page=${page}&sort=h24_tx_count_desc`, 'busiest pools'))
+      if (p.liq >= s.minLiquidity / 2 && !(now - p.born > OLD_MAX_DAYS * 864e5)) add(chain, p.token, pad ? 'launchpad' : 'busy pool');
   }
   if (s.chains.includes('solana') && now - lastPump > PUMP_EVERY) {
     lastPump = now;
@@ -115,10 +98,7 @@ export async function comebacks(s, add, force = false) {
   if (!s.lanes.revival) return;
   const old = created => created && now - created > limit && now - created <= OLD_MAX_DAYS * 864e5;
   for (const chain of force ? s.chains : turn(lastComeback, s.chains, COMEBACK_EVERY, now)) {
-    try {
-      const j = await get(`https://api.geckoterminal.com/api/v2/networks/${CHAINS[chain].gecko}/trending_pools?page=1&duration=1h`, 'gecko', me);
-      for (const p of j.data || []) { const id = p.relationships?.base_token?.data?.id; if (id && old(Date.parse(p.attributes?.pool_created_at))) add(chain, id.slice(id.indexOf('_') + 1), 'rising again'); }
-    } catch (e) { if (!e.budget && !e.refused) me.fail(e, 'GeckoTerminal risers did not answer'); }
+    for (const p of await pools(chain, 'trending_pools?page=1&duration=1h', 'risers')) if (old(p.born)) add(chain, p.token, 'rising again');
     const rows = db.prepare("SELECT key, token FROM known WHERE chain = ? AND created < ? AND created >= ? AND key NOT IN (SELECT key FROM candidates) ORDER BY checked LIMIT ?").all(chain, now - limit, now - OLD_MAX_DAYS * 864e5, RECHECK);
     if (!rows.length) continue;
     try {
@@ -176,7 +156,7 @@ async function cycle() {
       if (old && old.data) { const d = JSON.parse(old.data); d.boosted = d.boosted || !!f.boosted; d.takeover = d.takeover || !!f.takeover; d.trending = !!f.trending || d.trending; db.prepare('UPDATE candidates SET data = ? WHERE key = ?').run(JSON.stringify(d), k); }
       else if (!old) db.prepare('UPDATE candidates SET data = ? WHERE key = ?').run(JSON.stringify({ boosted: !!f.boosted, takeover: !!f.takeover, trending: !!f.trending }), k);
     }
-    // Drop coins nobody lists any more, except ones the Trader holds.
+    // Drop coins nobody lists any more, except ones a lane holds.
     const held = new Set(db.prepare("SELECT chain || ':' || token k FROM positions WHERE status = 'open'").all().map(r => r.k));
     for (const r of db.prepare('SELECT key FROM candidates WHERE last_seen < ?').all(now - KEEP_MS)) if (!held.has(r.key)) db.prepare('DELETE FROM candidates WHERE key = ?').run(r.key);
     // Refresh live numbers for the whole pool, one chain at a time.

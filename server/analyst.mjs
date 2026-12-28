@@ -1,5 +1,5 @@
 // Analyst: takes coins from the Scanner's pool and thinks each one through, step by step, saving every step
-// so HQ can replay exactly what it saw and why it decided. Verdicts: BUY (hand to the Trader), WATCH, REJECT.
+// so HQ can replay exactly what it saw and why it decided. Verdicts: BUY (hand to the lanes), WATCH, REJECT.
 //   1 Scanner      where the coin was found and how old it is
 //   2 Basics     liquidity, market cap, age, sellers present (no network needed)
 //   3 Chart      1-minute candles (GeckoTerminal), or the Scanner's own price history: how far it already ran,
@@ -16,10 +16,11 @@
 //   7 Decision   score against your minimum; BUY needs a setup and a clean safety step.
 // A missing source is "unknown", never a fail; only measured problems reject.
 import { stopped } from './debrief.mjs';
-import { bot, post, read } from './bots.mjs';
+import { bot, post } from './bots.mjs';
+import { newsItems } from './feeds.mjs';
 import { fromTrades } from './hold.mjs';
 import { holdPoints } from './study.mjs';
-import { db, get, settings, running, log, kv, version, buckets, CHAINS, num, usd, rpc, wakingUp, OLD_MAX_DAYS } from './desk.mjs';
+import { db, get, settings, running, log, kv, version, buckets, CHAINS, num, usd, rpc, wakingUp, OLD_MAX_DAYS, parse } from './desk.mjs';
 
 const ROUND = 30e3, PER_ROUND = 8;
 const RECHECK = { BUY: 10 * 60e3, WATCH: 3 * 60e3, REJECT: 8 * 60e3, BASICS: 20 * 60e3 };
@@ -227,15 +228,12 @@ async function copies(symbol, token) {
     return { copies: Math.max(0, recent.length - 1), leader: !!lead && lead.a.toLowerCase() === token.toLowerCase() };
   });
 }
-const decode = s => s.replace(/<!\[CDATA\[|\]\]>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
 async function news(name) {
   const q = String(name).trim();
   if (q.length < 3) return { n: null, items: [] };
   return cached('n:' + q.toLowerCase(), 2 * 3600e3, async () => {
     const xml = await get(`https://news.google.com/rss/search?q=${encodeURIComponent('"' + q + '" when:2d')}&hl=en-US&gl=US&ceid=US:en`, 'news', me, { as: 'text' });
-    const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 20).map(m => ({
-      title: decode((m[1].match(/<title>([\s\S]*?)<\/title>/) || [])[1] || ''), url: decode((m[1].match(/<link>([\s\S]*?)<\/link>/) || [])[1] || ''),
-    }));
+    const items = newsItems(xml).map(({ title, url }) => ({ title, url }));
     return { n: items.length, items: items.slice(0, 4) };
   });
 }
@@ -261,7 +259,7 @@ async function think(row, s, brain) {
   f.volPace = d.vol && d.vol.h6 ? (d.vol.h1 || 0) / (d.vol.h6 / 6) : null;
   const done = (verdict, score, reason, extra = {}) => ({ verdict, score, reason, steps, features: f, price, ...extra });
 
-  // 1 Scout
+  // 1 Scanner
   step('Scanner', 'ok', `Found on ${sources.join(', ') || 'a list'}. ${ageMin != null ? `Pool is ${ageMin < 90 ? Math.round(ageMin) + ' minutes' : ageMin < 2880 ? (ageMin / 60).toFixed(1) + ' hours' : Math.round(ageMin / 1440) + ' days'} old.` : 'Pool age unknown.'}`);
 
   // 2 Basics
@@ -339,9 +337,9 @@ async function think(row, s, brain) {
       else story.push(c.copies ? `${c.copies} other ${sym} coin` : 'the only coin with this name');
     } catch { /* unknown */ }
   }
-  let newsItems = [];
+  let stories = [];
   if (row.name && score >= s.minScore - 20) {
-    try { const n = await news(row.name); f.news = n.n; newsItems = n.items;
+    try { const n = await news(row.name); f.news = n.n; stories = n.items;
       if (n.n >= 3) { score += 10; story.push(`${n.n} news stories about "${row.name}" in 2 days`); } else if (n.n >= 1) { score += 6; story.push(`${n.n} news ${n.n === 1 ? 'story' : 'stories'} about "${row.name}"`); } else story.push('no news about the name');
     } catch { /* unknown */ }
   }
@@ -351,7 +349,7 @@ async function think(row, s, brain) {
   if (discordSearch && row.name && score >= s.minScore - 15) {
     try { const hits = await cached('dc:' + row.name.toLowerCase(), 30 * 60e3, () => discordSearch(row.name, new Date(Date.now() - 3 * 864e5).toISOString())); f.discord = hits.length > 0; if (hits.length) { score += 6; story.push(`mentioned ${hits.length}× in your Discord in 3 days`); } } catch {}
   }
-  step('Story', story.some(x => /copy|no socials/.test(x)) ? 'warn' : 'ok', story.join('; ') + '.', newsItems.length ? { links: newsItems } : undefined);
+  step('Story', story.some(x => /copy|no socials/.test(x)) ? 'warn' : 'ok', story.join('; ') + '.', stories.length ? { links: stories } : undefined);
 
   // 6 Memory
   const base = Math.max(0, Math.min(100, Math.round(score)));
@@ -381,6 +379,9 @@ async function think(row, s, brain) {
 }
 
 let busy = false;
+// A coin that just became good enough for Revival is new too, although its verdict stays WATCH.
+export const isNew = (last, out, now) => !last || last.verdict !== out.verdict || out.verdict === 'BUY' || (out.features.revive && !parse(last.features, {}).revive) || now - last.at >= 15 * 60e3;
+
 export async function round() {
   if (busy) return;
   busy = true;
@@ -413,8 +414,8 @@ async function cycle() {
     db.prepare('UPDATE candidates SET checked_at = ?, score = ?, verdict = ?, note = ? WHERE key = ?').run(Date.now(), out.score, tag, out.reason, r.key);
     if (out.basics) continue;   // not worth a decision record; the pool shows the reason
     // One record per coin per 15 minutes unless the verdict changed or it is a BUY.
-    const last = db.prepare('SELECT verdict, at FROM decisions WHERE chain = ? AND token = ? ORDER BY id DESC LIMIT 1').get(r.chain, r.token);
-    if (last && last.verdict === out.verdict && out.verdict !== 'BUY' && now - last.at < 15 * 60e3) continue;
+    const last = db.prepare('SELECT verdict, at, features FROM decisions WHERE chain = ? AND token = ? ORDER BY id DESC LIMIT 1').get(r.chain, r.token);
+    if (!isNew(last, out, now)) continue;
     const d = JSON.parse(r.data);
     const res = db.prepare(`INSERT INTO decisions (at, chain, token, pair, symbol, name, verdict, score, base_score, brain_adj, setup, price, mcap, liq, features, steps, version)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(Date.now(), r.chain, r.token, r.pair, r.symbol, r.name, out.verdict, out.score, out.base ?? out.score, out.adj || 0,

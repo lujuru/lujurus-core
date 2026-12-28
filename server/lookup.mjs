@@ -7,7 +7,7 @@ import { readPicture } from './pictures.mjs';
 import { story } from './story.mjs';
 
 export const NETWORKS = [['auto', 'Auto-detect'], ['solana', 'Solana'], ['robinhood', 'Robinhood'], ['bsc', 'BNB Chain'], ['base', 'Base'], ['ethereum', 'Ethereum'], ['arbitrum', 'Arbitrum'], ['polygon', 'Polygon']];
-const netName = id => NETWORKS.find(n => n[0] === id)?.[1] || id;
+export const netName = id => NETWORKS.find(n => n[0] === id)?.[1] || id;
 export const PAGES = [['report', 'Report'], ['risk', 'Risk'], ['holders', 'Holders'], ['volume', '30 days'], ['score', 'Score']];
 const KEEP = 5 * 60e3, KEEP_PARTIAL = 45e3, PER_MINUTE = 6;   // the free sources are shared with the trade bot
 const saved = new Map(); let looked = [];
@@ -99,7 +99,6 @@ export function researchCards(r, page = 'report') {
 }
 const SOCIAL = x => !/telegram|t\.me\//i.test(x.label + ' ' + x.url);
 export const researchLinks = r => [['DEX Screener', r.sources['DEX Screener']], ...(r.links || []).filter(SOCIAL).map(x => [x.label[0].toUpperCase() + x.label.slice(1), x.url]), ...(r.assessment?.actorUrl ? [['Creator', r.assessment.actorUrl]] : [])].filter(x => x[1].length <= 512).slice(0, 4);
-export { netName };
 
 // The same check for HQ's page. The picture data stays here; HQ loads the coin picture itself.
 export async function inspectFor(address, network) { const { logo, ...r } = await look(address, network || 'auto', Date.now(), 20); return r; }

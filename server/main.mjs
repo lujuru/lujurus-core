@@ -89,7 +89,7 @@ if (!fs.existsSync(forgetMark)) setTimeout(async () => {
   } catch (e) { console.error('channel removal failed:', e); }
 }, 5e3);
 startResearch(DATA, { searchDiscord, readHoldings: () => holdings('') });
-// Paper-trading desk: eight bots (Bridge, Scanner, Analyst, Risk, Executor, Manager, Brain, Backup). Paper money only.
+// Paper-trading desk: all its bots. Paper money only.
 drawInBackground();   // before the desk starts, so no card ever holds up a command
 try { startDesk(DATA, { searchDiscord }); } catch (e) { console.error('trading desk failed to start:', e); }
 try { startCommands(); } catch (e) { console.error('commands failed to start:', e); }
@@ -135,25 +135,20 @@ const keyOk = h => {
 
 http.createServer(async (req, res) => {
   try {
-    const url = new URL(req.url, 'https://core.local');
-    if (url.pathname === '/api/status') { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); return res.end(JSON.stringify(status())); }
+    const url = new URL(req.url, 'https://core.local'), send = (o, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(o)); };
+    if (url.pathname === '/api/status') return send(status());
     if (url.pathname === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end(page(status())); }
     if (url.pathname === '/discord/interactions') return await interactions(req, res);   // checks Discord's own signature
+    // Everything below is private: HQ's server key or nothing.
+    if (!url.pathname.startsWith('/api/')) { res.writeHead(404); return res.end('Not found'); }
+    if (!keyOk(req.headers['x-core-key'])) return send({ error: 'Forbidden' }, 403);
     if (url.pathname === '/api/inspect') {   // HQ's Token research page
-      if (!keyOk(req.headers['x-core-key'])) { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end('{"error":"Forbidden"}'); }
-      const r = await inspectFor(url.searchParams.get('address') || '', url.searchParams.get('network') || '');
-      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-      return res.end(JSON.stringify(r));
+      return send(await inspectFor(url.searchParams.get('address') || '', url.searchParams.get('network') || ''));
     }
     if (url.pathname === '/api/holdings') {
-      if (!keyOk(req.headers['x-core-key'])) { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end('{"error":"Forbidden"}'); }
-      const h = await holdings(req.headers['x-tracked-robinhood']);
-      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-      return res.end(JSON.stringify(h));
+      return send(await holdings(req.headers['x-tracked-robinhood']));
     }
     if (url.pathname === '/api/bots' || url.pathname.startsWith('/api/bots/') || url.pathname === '/api/research') {
-      if (!keyOk(req.headers['x-core-key'])) { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end('{"error":"Forbidden"}'); }
-      const send = (o, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(o)); };
       if (url.pathname === '/api/research') return send(findings(url.searchParams.get('coin'), Math.min(200, +url.searchParams.get('limit') || 60)));
       if (url.pathname === '/api/bots') return send({ at: Date.now(), server: status(), bots: await cards(), feed: read(null).slice(-60).reverse() });
       const m = url.pathname.match(/^\/api\/bots\/([a-z-]+)\/(pause|resume)$/);
@@ -161,19 +156,16 @@ http.createServer(async (req, res) => {
       return send({ error: 'Unknown request' }, 404);
     }
     if (url.pathname === '/api/trader' || url.pathname.startsWith('/api/trader/')) {
-      if (!keyOk(req.headers['x-core-key'])) { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end('{"error":"Forbidden"}'); }
       let body = null;
       if (req.method === 'POST') {
         let raw = '';
-        for await (const c of req) { raw += c; if (raw.length > 65536) { res.writeHead(413); return res.end('{"error":"Too large"}'); } }
-        try { body = raw ? JSON.parse(raw) : {}; } catch { res.writeHead(400, { 'Content-Type': 'application/json' }); return res.end('{"error":"Bad JSON"}'); }
+        for await (const c of req) { raw += c; if (raw.length > 65536) return send({ error: 'Too large' }, 413); }
+        try { body = raw ? JSON.parse(raw) : {}; } catch { return send({ error: 'Bad JSON' }, 400); }
       }
       const [code, out] = await traderApi(req.method, url.pathname, url.searchParams, body);
-      res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-      return res.end(JSON.stringify(out));
+      return send(out, code);
     }
     if (url.pathname.startsWith('/api/d/')) {
-      if (!keyOk(req.headers['x-core-key'])) { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end('{"error":"Forbidden"}'); }
       const headers = new Headers();
       for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string' && !k.startsWith(':') && k !== 'x-core-key') headers.set(k, v);
       const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
@@ -187,7 +179,7 @@ http.createServer(async (req, res) => {
       req.on('close', () => body.destroy());
       return body.pipe(res);
     }
-    res.writeHead(404); res.end('Not found');
+    send({ error: 'Unknown request' }, 404);
   } catch (e) {
     console.error('request failed:', e);
     if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json' });

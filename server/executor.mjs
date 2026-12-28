@@ -65,7 +65,7 @@ function buy(o, price, liq, s) {
   }
   if (Date.now() - o.at > 3 * 60e3) { giveUp(o, 'too old: the signal went stale before a price came back'); return false; }
   if (liq < s.minLiquidity) { giveUp(o, 'pool below minimum liquidity at fill'); return false; }
-  const signal = db.prepare('SELECT at, version, score, setup FROM decisions WHERE id = ?').get(o.decision_id);
+  const signal = db.prepare('SELECT at, version, score, setup, mcap FROM decisions WHERE id = ?').get(o.decision_id);
   if (!signal || signal.version !== version(s) || (o.lane !== 'random' && Date.now() - signal.at > 180000)) {
     giveUp(o, 'signal expired or strategy changed'); return false;
   }
@@ -75,17 +75,15 @@ function buy(o, price, liq, s) {
   db.prepare('UPDATE orders SET usd = ? WHERE id = ?').run(o.usd, o.id);
   const f = fillBuy(o.usd, price, liq, s);
   const stop = f.fill * (1 - s.stopLossPct / 100);
-  const dec = o.decision_id ? db.prepare('SELECT mcap, setup, score, version FROM decisions WHERE id = ?').get(o.decision_id) : null;
-  const mcap = dec && dec.mcap && dec.mcap > 0 ? dec.mcap : null;
   const r = db.prepare(`INSERT INTO positions (lane, chain, token, pair, symbol, name, opened_at, entry_price, entry_mcap, entry_liq, size_usd, qty, remaining, cost_usd,
     peak_price, stop_price, last_price, last_liq, last_seen, decision_id, version, setup, score, first_usd, conviction) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(o.lane, o.chain, o.token, o.pair, o.symbol, o.name, Date.now(), f.fill, mcap, liq, o.usd, f.qty, f.qty, o.usd, price, stop, price, liq, Date.now(),
-      o.decision_id, dec ? dec.version : null, dec ? dec.setup : null, dec ? dec.score : null, o.usd, o.conviction || null);
+    .run(o.lane, o.chain, o.token, o.pair, o.symbol, o.name, Date.now(), f.fill, signal.mcap > 0 ? signal.mcap : null, liq, o.usd, f.qty, f.qty, o.usd, price, stop, price, liq, Date.now(),
+      o.decision_id, signal.version, signal.setup, signal.score, o.usd, o.conviction || null);
   const pid = Number(r.lastInsertRowid);
   db.prepare("INSERT INTO fills (position_id, at, side, quote_price, fill_price, qty, usd, fee_usd, impact_pct, reason) VALUES (?, ?, 'buy', ?, ?, ?, ?, ?, ?, ?)")
     .run(pid, Date.now(), price, f.fill, f.qty, o.usd, f.fee, f.impact * 100, o.reason);
   db.prepare("UPDATE orders SET status = 'filled', position_id = ?, done_at = ? WHERE id = ?").run(pid, Date.now(), o.id);
-  if (o.decision_id) db.prepare('UPDATE decisions SET taken = 1 WHERE id = ?').run(o.decision_id);
+  db.prepare('UPDATE decisions SET taken = 1 WHERE id = ?').run(o.decision_id);
   const text = `${o.lane} lane bought ${usd(o.usd)} of ${o.symbol} at ${price.toPrecision(4)} (fill ${f.fill.toPrecision(4)}, fee ${usd(f.fee)}, impact ${(f.impact * 100).toFixed(2)}%).`;
   log('executor', 'buy', text, pid);
   post('executor', 'trade', { side: 'buy', lane: o.lane, symbol: o.symbol, chain: o.chain, token: o.token, usd: o.usd, price, position: pid, reason: o.reason });

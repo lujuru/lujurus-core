@@ -5,6 +5,7 @@
 // from facts only, and a sentence with a number that is not in the sources is dropped.
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import { newsItems } from './feeds.mjs';
 
 const HQ = () => process.env.HQ_URL || 'https://claude-hq.lujurus.workers.dev';
 const UA = 'Mozilla/5.0 (compatible; lujurus-core/1.0)', KEEP = 12 * 3600e3, KEEP_PLAIN = 20 * 60e3, AI_PER_DAY = 40;
@@ -41,13 +42,11 @@ export const xLink = s => { s = String(s || ''); const m = (/^https?:/i.test(s) 
 async function fx(path) { const r = await fetch('https://api.fxtwitter.com/' + path, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(5000) }); return r.ok ? r.json() : null; }
 
 /* ---------- news ---------- */
-const decode = s => words(s.replace(/<!\[CDATA\[|\]\]>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/<[^>]+>/g, ' '));
 const PRICE_PAGE = /\bprice\b|live chart|market ?cap|how to buy|convert|to usd|listing|calculator|prediction|exchange rate|indicators?\b|convert|\b1 \w+ to \w+|\blive\b|coinglass|coingecko|coinmarketcap|- (binance|bybit|mexc|okx|bitget|kucoin|kraken|coinbase)$/i;
 export function headlines(xml, r) {
   const esc = s => s.replace(/[^\w ]/g, '').trim(), name = esc(r.name), re = name.length >= 3 ? new RegExp('\\b' + name + '\\b', 'i') : null, out = [];
-  for (const it of String(xml || '').split('<item>').slice(1, 30)) {
-    const title = decode((it.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || ''), url = decode((it.match(/<link>([\s\S]*?)<\/link>/) || [])[1] || ''), at = Date.parse((it.match(/<pubDate>([\s\S]*?)<\/pubDate>/) || [])[1] || '');
-    if (re?.test(title) && /coin|token|crypto|solana|memecoin|bnb|ethereum|\$[A-Z]/i.test(title) && !PRICE_PAGE.test(title) && /^https:/.test(url)) out.push({ title: title.slice(0, 160), url, at: at || null });
+  for (const { title, url, at } of newsItems(xml, 29)) {
+    if (re?.test(title) && /coin|token|crypto|solana|memecoin|bnb|ethereum|\$[A-Z]/i.test(title) && !PRICE_PAGE.test(title) && /^https:/.test(url)) out.push({ title: title.slice(0, 160), url, at });
     if (out.length === 3) break;
   }
   return out;

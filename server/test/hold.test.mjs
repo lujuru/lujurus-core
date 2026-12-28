@@ -47,3 +47,20 @@ test('the verdict is saved with the position', () => {
   for (let i = 0; i < 12; i++) judge(get(), dying); assert.notEqual(get().mood, 'strong');
 });
 test('new limits are the default', () => { assert.equal(DEFAULTS.maxHoldHours, 336); assert.equal(DEFAULTS.timeStopMin, 2880); });
+test('a part-sale that is still waiting never holds up a full exit', async () => {
+  const { closeByYou } = await import('../manager.mjs');
+  const id = +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, cost_usd, qty, remaining, status) VALUES ('main','solana','part','PART',1,1,40,40,40,'open')").run().lastInsertRowid;
+  db.prepare("INSERT INTO orders (at, lane, side, chain, token, position_id, fraction, reason, status) VALUES (?,'main','sell','solana','part',?,0.5,'TAKE_PROFIT','pending')").run(Date.now(), id);
+  closeByYou(id); closeByYou(id);
+  assert.deepEqual(db.prepare('SELECT fraction, reason FROM orders WHERE position_id = ?').all(id).map(o => ({ ...o })), [{ fraction: 1, reason: 'CLOSED_BY_YOU' }], 'one order, now for everything');
+});
+test('a coin that wakes up for Revival is acted on at once; the same news twice is not', async () => {
+  const { isNew } = await import('../analyst.mjs'), now = Date.now(), last = { verdict: 'WATCH', at: now - 60e3, features: '{}' }, out = (verdict, revive) => ({ verdict, features: { revive } });
+  assert.ok(isNew(last, out('WATCH', true), now)); assert.ok(!isNew(last, out('WATCH', false), now)); assert.ok(!isNew({ ...last, features: '{"revive":true}' }, out('WATCH', true), now));
+  assert.ok(isNew(last, out('BUY'), now)); assert.ok(isNew(undefined, out('WATCH'), now)); assert.ok(isNew({ ...last, at: now - 16 * 60e3 }, out('WATCH'), now));
+});
+test('one reader for every news feed', async () => {
+  const { newsItems } = await import('../feeds.mjs');
+  assert.deepEqual(newsItems('<rss><item><title><![CDATA[Cat &amp; Dog]]></title><link>https://a.b/?x=1&amp;y=2</link><pubDate>Mon, 28 Dec 2026 10:00:00 GMT</pubDate></item><item><title>No date</title></item></rss>'),
+    [{ title: 'Cat & Dog', url: 'https://a.b/?x=1&y=2', at: Date.parse('2026-12-28T10:00:00Z') }, { title: 'No date', url: '', at: null }]); assert.deepEqual(newsItems(null), []);
+});

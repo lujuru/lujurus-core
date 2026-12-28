@@ -6,7 +6,7 @@
 //   Normal   your exit settings
 //   Weak     sold once it is losing money after the first hour
 // It also holds the lessons from the desk's own closed trades: what the winners and the losers had in common when bought.
-import { db, buckets } from './desk.mjs';
+import { db, buckets, parse } from './desk.mjs';
 import { traits, LABEL } from './study.mjs';
 
 export const STRONG = { trailPct: 35, points: 2 }, EVERY = 5 * 60e3;
@@ -35,7 +35,7 @@ export function tradeLessons(now = Date.now()) {
   // Several lanes often buy the same coin. That is one lesson, not five.
   const coins = new Map();
   for (const r of rows) { const net = r.pnl_usd / r.cost_usd; if (!Number.isFinite(net) || net < -1 || net > 50) continue; const k = r.chain + ':' + r.token, x = coins.get(k) || { ...r, nets: [] }; x.nets.push(Math.min(1.5, net)); coins.set(k, x); }
-  const all = [...coins.values()].map(x => { let f = {}; try { f = JSON.parse(x.features || '{}'); } catch { /* unknown */ } return { chain: x.chain, net: x.nets.reduce((a, b) => a + b, 0) / x.nets.length, b: seenAtBuy(f, x.name, x.symbol) }; });
+  const all = [...coins.values()].map(x => { const f = parse(x.features, {}); return { chain: x.chain, net: x.nets.reduce((a, b) => a + b, 0) / x.nets.length, b: seenAtBuy(f, x.name, x.symbol) }; });
   // Each chain learns from its own trades. The list for reading covers all of them.
   const chains = Object.fromEntries(Object.entries(Object.groupBy(all, x => x.chain)).map(([k, v]) => { const { n, weights } = weigh(v); return [k, { n, weights }]; }));
   return { ...weigh(all), chains };

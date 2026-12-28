@@ -5,7 +5,7 @@
 //   Honest    one result per coin. A trait counts only if it points the same way in the older and the newer half. The whole
 //             score is tried on coins it has not seen; if it cannot tell good from bad there, it is not used.
 //   Per chain every chain learns from its own coins only. A chain with too few coins gets no points either way.
-import { db, kv, get, pairs, settings, sameAddress, buckets, BUCKET_LABEL, CHAINS } from './desk.mjs';
+import { db, kv, get, pairs, settings, sameAddress, buckets, BUCKET_LABEL, CHAINS, parse } from './desk.mjs';
 import { replay, PLANS, MORE_PLANS } from './aftermath.mjs';
 import { sheet, colors as C } from './cards.mjs';
 
@@ -78,7 +78,7 @@ export function fit(rows) {
 export function rowsFor(chain = null, now = Date.now()) {
   table();
   return db.prepare(`SELECT v.*, d.features, d.name, d.symbol, d.verdict, d.score, d.liq liq0, d.steps FROM long_view v JOIN decisions d ON d.id = v.decision_id WHERE v.checked > 0 AND v.checked - v.at >= ? AND (v.ratio IS NOT NULL OR v.gone >= 1) ${chain ? 'AND v.chain = ?' : ''}`).all(...[DAY, chain].filter(Boolean)).map(r => {
-    let f = {}; try { f = JSON.parse(r.features || '{}'); } catch { /* none */ }
+    const f = parse(r.features, {});
     const sellable = !r.gone && r.liq >= Math.max(5e3, 0.25 * (r.liq0 || 0));
     return { ...r, f, t: traits(f, r.name, r.symbol), sellable, y: sellable && r.ratio >= 1, ratio: r.ratio || 0, days: (r.checked - r.at) / DAY };
   });
@@ -99,7 +99,7 @@ const line = t => `${LABEL[t.k] || t.k}: ${t.v}`;
 export function report(v = learn()) {
   const all = rowsFor(), n = all.length, days = n ? all.reduce((a, x) => a + x.days, 0) / n : 0, main = Object.entries(v.chains).sort((a, b) => b[1].n - a[1].n)[0], m = main?.[1];
   const groups = (name, f) => { const g = Object.groupBy(all.filter(x => f(x) != null), f); return Object.entries(g).filter(([, x]) => x.length >= 10).map(([k, x]) => ({ name, k, n: x.length, held: rate(x), money: money(x), dbl: x.filter(y => y.sellable && y.ratio >= 2).length })); };
-  const why = x => { const s = (() => { try { return JSON.parse(x.steps || '[]').find(y => y.name === 'Safety' && y.state === 'fail')?.text; } catch { return null; } })(); return s ? s.replace(/^[^:]*:\s*/, '').split(';')[0].replace(/\d[\d,]*(\.\d+)?/g, '#').replace(/\.$/, '').slice(0, 60) : null; };
+  const why = x => { const s = parse(x.steps, []).find(y => y.name === 'Safety' && y.state === 'fail')?.text; return s ? s.replace(/^[^:]*:\s*/, '').split(';')[0].replace(/\d[\d,]*(\.\d+)?/g, '#').replace(/\.$/, '').slice(0, 60) : null; };
   const chain = groups('chain', x => x.chain), verdict = groups('verdict', x => x.verdict), score = groups('score', x => x.f.safety && x.score > 0 ? (x.score >= 62 ? '62 and up' : x.score >= 47 ? '47-61' : 'under 47') : null), safety = groups('safety', x => x.f.safety), refused = groups('refused', why).sort((a, b) => b.n - a.n).slice(0, 8), themes = groups('theme', x => theme(x.name, x.symbol));
   const say = g => g.map(x => `${x.k} ${x.n}/${pc(x.held)}/${back(x.money)}/${x.dbl}`).join('; ');
   const row = x => [CHAINS[x.k]?.label || x.k, `${pc(x.held)} of ${x.n} · $100 became ${back(x.money)}`, x.money >= 1 ? C.up : C.down];

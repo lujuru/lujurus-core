@@ -1,8 +1,8 @@
-// Bridge: connects the trading desk to HQ's Trader tab, and starts the other seven bots.
+// Bridge: connects the trading desk to HQ's Trade bot page, and starts the other bots.
 // HQ checks your password, then asks here with the shared server key. Everything is read from the desk
 // database; controls (start, stop, settings, close a position, reset) are the only things that change it.
 import { bot, cards } from './bots.mjs';
-import { db, kv, openDesk, settings, saveSettings, version, running, log, events, lane, laneStats, LANES, CHAINS, DEFAULTS, health, buckets, etDayStart, exitRules } from './desk.mjs';
+import { db, kv, openDesk, settings, saveSettings, version, running, log, events, lane, laneStats, LANES, CHAINS, DEFAULTS, health, buckets, etDayStart, exitRules, parse } from './desk.mjs';
 import { startScanner } from './scanner.mjs';
 import { startAnalyst } from './analyst.mjs';
 import { history, MIN_LANE, MIN_GROUP } from './sizing.mjs';
@@ -15,22 +15,20 @@ import { posts } from './posts.mjs';
 import { startBackup, backups, reviewText } from './backup.mjs';
 import { audit } from './audit.mjs';
 import { replaceToken } from './token.mjs';
-import { startAlerts, alertStatus, saveAlerts, testAlert, alertPreview } from './alerts.mjs';
+import { startAlerts, alertStatus, saveAlerts, testAlert } from './alerts.mjs';
 
 export const DESK_BOTS = ['bridge', 'scanner', 'analyst', 'risk', 'executor', 'manager', 'brain', 'backup', 'alerts'];
 let me = null, lastAsk = 0;
 
 export function startDesk(dataDir, { searchDiscord } = {}) {
   openDesk(dataDir);
-  me = bot('bridge', { name: 'Bridge', does: 'Connects the trading desk to HQ (your Trader tab) and to the shared bot feed.' });
+  me = bot('bridge', { name: 'Bridge', does: 'Connects the trading desk to HQ (your Trade bot page) and to the shared bot feed.' });
   me.beat('Waiting for HQ');
   setInterval(() => me.beat(lastAsk && Date.now() - lastAsk < 10 * 60e3 ? `HQ connected · last asked ${Math.round((Date.now() - lastAsk) / 1000)} s ago` : 'Ready; HQ has not asked in a while'), 60e3).unref();
   startScanner(); startAnalyst({ searchDiscord }); startRisk(); startExecutor(); startManager(); startBrain(); startBackup(dataDir);
   try { startAlerts(); } catch (e) { console.error('alerts did not start', e); }
 }
 
-const startOfDay = () => etDayStart();
-const parse = (x, d) => { try { return x ? JSON.parse(x) : d; } catch { return d; } };
 export function positionOut(p) {
   const { stopLossPct, tp1Pct } = exitRules(p.lane, settings());
   const value = p.status === 'open' ? p.remaining * (p.last_price || p.entry_price) : 0;
@@ -57,7 +55,7 @@ export function orderFlow(since) {
 }
 
 async function overview() {
-  const s = settings(), since = startOfDay();
+  const s = settings(), since = etDayStart();
   const lanes = Object.entries(LANES).map(([id, l]) => {
     const a = lane(id, s), all = laneStats(id), today = laneStats(id, since);
     const openNow = db.prepare("SELECT COALESCE(SUM(remaining * COALESCE(last_price, entry_price) + proceeds_usd - cost_usd),0) u FROM positions WHERE lane = ? AND status = 'open'").get(id).u;

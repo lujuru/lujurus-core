@@ -83,12 +83,12 @@ test('a score with a source missing says so, is tried again, and HQ gets the sam
   assert.ok(researchCards(low)[0].length); down = 0; assert.deepEqual((await look(T, 'auto', later + 60e3)).grade.missing, [], 'an incomplete check is kept under a minute');
 });
 test('the buying report counts each coin once, at the check where it got furthest', async () => {
-  const { buying, buyingMessage, gate } = await import('../buying.mjs'); db.exec('DELETE FROM decisions');
+  const { buying, buyingText, gate } = await import('../buying.mjs'); db.exec('DELETE FROM decisions');
   const add = (token, at, score, base, step, text, o = {}) => db.prepare("INSERT INTO decisions (at, chain, token, symbol, verdict, score, base_score, steps, lanes, taken) VALUES (?,'solana',?,?,?,?,?,?,?,?)").run(at, token, token, o.v || 'WATCH', score, base, JSON.stringify([{ name: step, state: o.state || 'wait', text }]), o.lanes ? JSON.stringify(o.lanes) : null, o.taken || 0);
   add('A', now - H, 0, 0, 'Chart', 'No candles yet'); add('A', now - H / 2, 40, 45, 'Decision', 'REJECT'); add('B', now - H, 55, 70, 'Decision', 'WATCH');
   add('C', now - H, 70, 70, 'Decision', 'BUY', { v: 'BUY', lanes: { main: 'refused: 5 open and 0 pending (max 5)' } }); add('D', now - H, 70, 70, 'Decision', 'BUY', { v: 'BUY', taken: 1 });
   for (let d = 2; d < 9; d++) for (let k = 0; k < 10; k++) add('W' + k, now - d * 864e5 + H, 0, 0, 'Basics', 'x', { state: 'fail' });
   const b = buying(now); assert.equal(b.checked, 4); assert.equal(Math.round(b.usualChecked), 10);
   assert.deepEqual(Object.fromEntries(b.reasons), { 'Score too low': 1, 'Score lowered by the Brain': 1, 'Wanted, but a limit said no': 1 }); assert.deepEqual(b.lost, [['full (max 5)', 1]]);
-  const m = buyingMessage(now); assert.ok(m.files[0].length > 5000); assert.match(m.alt, /4 coins checked/);
+  assert.match(buyingText(b), /4 coins checked/);
 });

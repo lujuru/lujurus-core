@@ -5,14 +5,12 @@
 //   warning sign becomes a hard "do not buy" (learnStops) only when it lost clearly in both the older and the newer half of
 //   the trades, and did worse than coins without it. The Random lane ignores these, so it keeps testing whether they are right.
 //   A day or more after a sale it looks once more: a coin that ran 50% higher after being sold gets a second entry.
-import { db, kv, settings, CHAINS, LANES } from './desk.mjs';
-import { traits, LABEL } from './study.mjs';
+import { db, kv, settings, CHAINS, LANES, parse } from './desk.mjs';
 import { fromTrades, tradeLessons } from './hold.mjs';
 import { reasonText } from './executor.mjs';
 import { sheet, coinLabel, colors as C, money, signed, pct, sinceText } from './cards.mjs';
 
 const DAY = 864e5, SINCE = 'debrief-since';
-const parse = (s, d) => { try { return JSON.parse(s) ?? d; } catch { return d; } };
 export function table() { db.exec('CREATE TABLE IF NOT EXISTS debriefs (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, kind TEXT, coin TEXT, symbol TEXT, positions TEXT, pnl REAL, cause TEXT, entry TEXT)'); }
 
 // Warning signs that were visible at the moment of buying.

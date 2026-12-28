@@ -1,7 +1,7 @@
 // Everything the bot posts in Discord by itself is also kept here, so HQ's Log page shows the same feed.
 // Saved when a card is sent, by the one function that sends cards (pump in alerts.mjs), so nothing can be in one place only.
 // If Discord refuses a card it is still saved here. Answers to slash commands are not kept.
-import { db, kv, CHAINS } from './desk.mjs';
+import { db, kv, CHAINS, parse } from './desk.mjs';
 import { specOf } from './cards.mjs';
 
 const KEEP = 3000, CHANNELS = ['activity', 'wins', 'logs'];
@@ -19,7 +19,7 @@ export function keep({ msg = {}, png, filename }, channel) {
 export function posts(channel, limit = 60, before = Infinity) {
   table(); const ok = CHANNELS.includes(channel);
   const rows = db.prepare(`SELECT * FROM posts WHERE at < ? ${ok ? 'AND channel = ?' : ''} ORDER BY at DESC, id DESC LIMIT ?`).all(...[Number.isFinite(before) ? before : 9e15, ...(ok ? [channel] : []), Math.max(1, Math.min(200, limit))]);
-  return rows.map(r => { let cards = []; try { cards = JSON.parse(r.cards) || []; } catch { /* old row */ } return { ...r, cards, chainLabel: CHAINS[r.chain]?.label || r.chain }; });
+  return rows.map(r => { return { ...r, cards: parse(r.cards, []), chainLabel: CHAINS[r.chain]?.label || r.chain }; });
 }
 // Once: what was posted before this existed, rebuilt from the desk's own records.
 export function backfill(reports = []) {

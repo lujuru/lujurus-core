@@ -13,7 +13,7 @@ import { bot } from './bots.mjs';
 import { holdPoints } from './study.mjs';
 import { addMore } from './conviction.mjs';
 import { health, smooth, mood, fromTrades, STRONG, EVERY } from './hold.mjs';
-import { db, settings, pairs, matchesPool, kv, lane, LANES, exitRules } from './desk.mjs';
+import { db, settings, pairs, matchesPool, kv, lane, LANES, exitRules, parse } from './desk.mjs';
 
 const ROUND = 20e3, SNAP = 5 * 60e3, LOST = 6 * 3600e3;
 let me = null, busy = false;
@@ -24,7 +24,9 @@ export function startManager() {
 }
 
 function exit(pos, reason, fraction = 1) {
-  if (db.prepare("SELECT 1 FROM orders WHERE position_id = ? AND side = 'sell' AND status = 'pending'").get(pos.id)) return;
+  const waiting = db.prepare("SELECT id, fraction FROM orders WHERE position_id = ? AND side = 'sell' AND status = 'pending'").get(pos.id);
+  // A part-sale still waiting for a price must not hold up getting out completely.
+  if (waiting) { if (fraction > waiting.fraction) db.prepare('UPDATE orders SET fraction = ?, reason = ? WHERE id = ?').run(fraction, reason, waiting.id); return; }
   db.prepare(`INSERT INTO orders (at, lane, side, position_id, chain, token, pair, symbol, name, fraction, reason) VALUES (?, ?, 'sell', ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(Date.now(), pos.lane, pos.id, pos.chain, pos.token, pos.pair, pos.symbol, pos.name, fraction, reason);
 }
@@ -50,7 +52,7 @@ export function decide(p, price, liq, r, now, paused = false) {
 
 // Looks at what is behind the coin and remembers the verdict with the position.
 export function judge(p, d, now = Date.now()) {
-  let f = {}; try { f = JSON.parse((p.decision_id && db.prepare('SELECT features FROM decisions WHERE id = ?').get(p.decision_id)?.features) || '{}'); } catch { /* unknown */ }
+  const f = parse(p.decision_id && db.prepare('SELECT features FROM decisions WHERE id = ?').get(p.decision_id)?.features, {});
   const held = holdPoints(f, p.name, p.symbol), h = health(d, p, f, Math.max(-1.5, Math.min(1.5, fromTrades(f, kv.get('trade-lessons', null), p.name, p.symbol) / 8 + held / 10)));
   if (!h) return;
   p.health = smooth(p.health, h.points); p.mood = mood(p.health, p.mood); if (p.mood === 'strong' && held < STRONG.points) p.mood = 'normal'; p.health_at = now;

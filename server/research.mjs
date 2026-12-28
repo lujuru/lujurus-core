@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { bot, post, latest } from './bots.mjs';
+import { newsItems } from './feeds.mjs';
 
 const ROUND_MS = 2 * 60e3;
 const EVERY = { market: 6 * 60e3, trades: 6 * 60e3, news: 30 * 60e3, reddit: 45 * 60e3, site: 6 * 3600e3, discord: 10 * 60e3 };
@@ -132,16 +133,12 @@ async function trades(coin, st) {
   return n;
 }
 
-const decode = s => s.replace(/<!\[CDATA\[|\]\]>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/<[^>]+>/g, '').trim();
 async function news(coin) {
   const q = SEARCH[coin.name.toUpperCase()] || `"${coin.name}" (crypto OR token OR coin)`;
   const xml = await get('https://news.google.com/rss/search?' + new URLSearchParams({ q: q + ' when:7d', hl: 'en-US', gl: 'US', ceid: 'US:en' }), 'google-news', { as: 'text' });
   let n = 0;
-  for (const it of xml.split('<item>').slice(1, 21)) {
-    const title = decode((it.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || ''), url = decode((it.match(/<link>([\s\S]*?)<\/link>/) || [])[1] || '');
-    const at = Date.parse((it.match(/<pubDate>([\s\S]*?)<\/pubDate>/) || [])[1] || '') || Date.now();
+  for (const { title, url, at } of newsItems(xml))
     if (title && url) n += add(coin, { source: 'news', ref: url, at, title, url });
-  }
   return n;
 }
 

@@ -1,4 +1,4 @@
-// Trading desk: the shared room John's eight paper-trading bots work in. Paper money only: there is no wallet,
+// Trading desk: the shared room John's paper-trading bots work in. Paper money only: there is no wallet,
 // key, signing or real order code anywhere in these bots, and nothing here can move real funds.
 //   Scanner   finds coins everywhere it can see them and keeps live prices on them.          (scanner.mjs)
 //   Analyst   thinks each coin through (basics, chart, safety, story) and says BUY, WATCH or REJECT. (analyst.mjs)
@@ -8,7 +8,7 @@
 //   Brain     follows what happened next to every coin judged, bought or not, learns from it,
 //             and feeds that back to the Analyst; also benches setups that keep losing.        (brain.mjs)
 //   Backup    copies the desk to safe backups and checks the database stays healthy.          (backup.mjs)
-//   Bridge    connects the desk to HQ (the Trader tab) and to the bot hub feed.               (bridge.mjs)
+//   Bridge    connects the desk to HQ (the Trade bot page) and to the bot hub feed.               (bridge.mjs)
 // Lanes: several strategies trade the same coins side by side, each with its own paper money, plus a random
 // control lane, so the numbers show which approach really works instead of guessing.
 // Hand-offs go through this desk's tables: candidates → decisions → orders → positions → outcomes.
@@ -283,7 +283,7 @@ export function fillSell(qty, price, liq, s = settings()) {
   return { fee, impact, fill, usd: gross - fee };
 }
 
-/* ---------- features in buckets, used by the Analyst for scoring and by the Coach for learning ---------- */
+/* ---------- features in buckets, used by the Analyst for scoring and by the Brain for learning ---------- */
 const tier = (v, cuts, names) => { if (v == null || !Number.isFinite(v)) return 'unknown'; for (let i = 0; i < cuts.length; i++) if (v < cuts[i]) return names[i]; return names[names.length - 1]; };
 export const BUCKET_LABEL = {
   chain: 'Chain', liq: 'Liquidity', mcap: 'Market cap', age: 'Age', run: 'Already up from 60-min low', h1: '1-hour change', buys: 'Buyers vs sellers (1 h)',
@@ -337,11 +337,13 @@ export function laneStats(laneId, since = 0) {
   for (const e of db.prepare('SELECT equity FROM equity WHERE lane = ? AND at >= ? ORDER BY at').all(laneId, since)) { peak = Math.max(peak, e.equity); dd = Math.max(dd, peak > 0 ? (peak - e.equity) / peak : 0); }
   return {
     trades: rows.length, wins: wins.length, winRate: rows.length ? wins.length / rows.length : null,
-    pnl: gw - gl, profitFactor: gl > 0 ? gw / gl : wins.length ? null : null, avgPnl: rows.length ? (gw - gl) / rows.length : null,
+    pnl: gw - gl, profitFactor: gl > 0 ? gw / gl : null, avgPnl: rows.length ? (gw - gl) / rows.length : null,
     avgWinPct: wins.length ? wins.reduce((a, r) => a + pct(r), 0) / wins.length : null, avgLossPct: losses.length ? losses.reduce((a, r) => a + pct(r), 0) / losses.length : null,
     best: rows.length ? Math.max(...rows.map(pct)) : null, worst: rows.length ? Math.min(...rows.map(pct)) : null,
     avgHoldMin: rows.length ? rows.reduce((a, r) => a + (r.closed_at - r.opened_at), 0) / rows.length / 60e3 : null, reasons, maxDrawdown: dd,
   };
 }
+// Saved JSON, or d when it is missing or broken.
+export const parse = (x, d = null) => { try { return x ? JSON.parse(x) ?? d : d; } catch { return d; } };
 export const num = x => { if (x == null || x === "") return null; const n = Number(x); return Number.isFinite(n) ? n : null; };
 export const usd = n => n == null ? '--' : (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: Math.abs(n) < 10 ? 2 : 0 });
