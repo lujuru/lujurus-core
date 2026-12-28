@@ -269,7 +269,8 @@ function coinCard({ lane, at, state, pnl, percent, label, invested, entry, curre
   if (rate) c.text('bold22', `${rate} of ${r.trades} trades`, R, 639, T.footText, { align: 'right' });
   return c.png();
 }
-const cap = (mc, px) => mc ? short(mc) : price(px), best = p => p.peak_price > 0 ? (p.peak_price / p.entry_price - 1) * 100 : null;
+// Entry and current market cap from the same supply, so they always move exactly as much as the price did.
+const cap = (p, px) => p.entry_mcap > 0 && p.entry_price > 0 && px > 0 ? short(p.entry_mcap * px / p.entry_price) : price(px), best = p => p.peak_price > 0 ? (p.peak_price / p.entry_price - 1) * 100 : null;
 const tint = n => n > 0.05 ? 'good' : n < -0.05 ? 'bad' : null;
 
 // side: buy | partial | sell. p: position row, e: { at, fill, quote, qty, usd, pnl, reasonText, fraction, logo, record }
@@ -283,8 +284,8 @@ function drawTrade(side, p, e) {
     : side === 'add' ? [['Added', money(e.usd), 'good'], ['Buys', `${(p.adds || 0) + 1}`], held, ['Worth now', money(value)], stop, liq]
     : side === 'partial' ? [['Cashed out', money(e.usd), 'good'], ['Sold', Math.round(e.fraction * 100) + '% of it'], held, ['Still worth', money(value)], top, liq]
     : [['Got back', money(value)], held, ['Why', e.reasonText || 'closed'], have, top, liq];
-  return coinCard({ lane: p.lane, at, state: side === 'buy' ? (p.conviction ? 'Conviction buy' : 'Bought') : side === 'add' ? 'Added more' : side === 'partial' ? 'Took profit' : 'Sold', pnl, percent: cost ? pnl / cost * 100 : null, label: coinLabel(p), invested: money(cost), entry: cap(p.entry_mcap, p.entry_price),
-    current: side === 'sell' ? ['Sold at', cap(p.last_mcap, e.fill)] : ['Current', side === 'buy' || side === 'add' ? cap(p.last_mcap ?? p.entry_mcap, e.quote ?? p.entry_price) : cap(p.last_mcap, e.fill)], facts, extra: e });
+  return coinCard({ lane: p.lane, at, state: side === 'buy' ? (p.conviction ? 'Conviction buy' : 'Bought') : side === 'add' ? 'Added more' : side === 'partial' ? 'Took profit' : 'Sold', pnl, percent: cost ? pnl / cost * 100 : null, label: coinLabel(p), invested: money(cost), entry: cap(p, p.entry_price),
+    current: side === 'sell' ? ['Sold at', cap(p, e.fill)] : ['Current', cap(p, side === 'partial' ? e.fill : e.quote ?? p.entry_price)], facts, extra: e });
 }
 // One position. p: positionOut() row. extra: { logo, record }
 function drawPosition(p, extra = {}, now = Date.now()) {
@@ -292,7 +293,7 @@ function drawPosition(p, extra = {}, now = Date.now()) {
   const facts = open ? [['Worth now', money(p.value)], held, top, p.tp1_done && p.proceeds_usd > 0 ? ['Cashed out', money(p.proceeds_usd), 'good'] : ['Coins', coins(p.remaining)], [p.tp1_done ? 'Trailing stop' : 'Stop', price(p.stop_price)],
       old ? ['Price from', p.last_seen ? dur(now - p.last_seen) + ' ago' : 'the buy', 'bad'] : p.mood ? ['Hold check', p.mood[0].toUpperCase() + p.mood.slice(1), p.mood === 'strong' ? 'good' : p.mood === 'weak' ? 'bad' : null] : ['Liquidity', short(p.last_liq)]]
     : [['Got back', money(p.proceeds_usd)], held, ['Why', p.exitText || 'closed'], ['Coins', coins(p.qty)], top, ['Liquidity', short(p.last_liq)]];
-  return coinCard({ lane: p.lane, at: now, state: open ? 'Open' : 'Sold', pnl: p.pnl, percent: p.pnlPct, label: coinLabel(p), invested: money(p.cost_usd), entry: cap(p.entry_mcap, p.entry_price), current: [open ? 'Current' : 'Sold at', cap(p.last_mcap, p.last_price)], facts, extra });
+  return coinCard({ lane: p.lane, at: now, state: open ? 'Open' : 'Sold', pnl: p.pnl, percent: p.pnlPct, label: coinLabel(p), invested: money(p.cost_usd), entry: cap(p, p.entry_price), current: [open ? 'Current' : 'Sold at', cap(p, p.last_price)], facts, extra });
 }
 
 // lanes: [{ id, name, equity, start, today, trades, winRate, open }], series: [[t, equity]] for Main, totals

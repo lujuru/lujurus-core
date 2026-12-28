@@ -66,6 +66,9 @@ const STRATEGY = ['adaptiveSizing', 'feePct', 'slipPct', 'positionPct', 'maxPosi
   'stopLossPct', 'tp1Pct', 'tp1SellPct', 'trailPct', 'timeStopMin', 'maxHoldHours', 'minScore', 'requireChart', 'requireSafety', 'chains', 'learning', 'benchLosers'];
 
 export let db = null;
+// Entry market caps used to be saved from the moment of deciding, not of buying. Put right once, from the same decision's price.
+export const fixEntryCaps = () => db.prepare(`UPDATE positions SET entry_mcap = (SELECT d.mcap * positions.entry_price / d.price FROM decisions d WHERE d.id = positions.decision_id)
+  WHERE entry_price > 0 AND EXISTS (SELECT 1 FROM decisions d WHERE d.id = positions.decision_id AND d.mcap > 0 AND d.price > 0)`).run().changes;
 export function openDesk(dataDir) {
   if (db) return db;
   db = new DatabaseSync(path.join(dataDir, 'desk.sqlite'));
@@ -100,6 +103,7 @@ export function openDesk(dataDir) {
   for (const c of ['health REAL', 'health_at INTEGER', 'mood TEXT', 'health_why TEXT']) try { db.exec('ALTER TABLE positions ADD COLUMN ' + c); } catch { /* already there */ }
   for (const c of ['conviction TEXT', 'first_usd REAL', 'adds INTEGER DEFAULT 0']) try { db.exec('ALTER TABLE positions ADD COLUMN ' + c); } catch { /* already there */ }
   for (const c of ['big REAL', 'conviction TEXT']) try { db.exec('ALTER TABLE orders ADD COLUMN ' + c); } catch { /* already there */ }
+  if (!kv.get('entry-caps', false)) { fixEntryCaps(); kv.set('entry-caps', true); }
   // Dec 28: John wants coins held for days or weeks. Saved settings still at the old defaults move to the new ones, once.
   if (!kv.get('longer-holds', false)) {
     const s = kv.get('settings', null), old = { maxHoldHours: 24, timeStopMin: 60, maxOpen: 5 };

@@ -65,7 +65,7 @@ function buy(o, price, liq, s) {
   }
   if (Date.now() - o.at > 3 * 60e3) { giveUp(o, 'too old: the signal went stale before a price came back'); return false; }
   if (liq < s.minLiquidity) { giveUp(o, 'pool below minimum liquidity at fill'); return false; }
-  const signal = db.prepare('SELECT at, version, score, setup, mcap FROM decisions WHERE id = ?').get(o.decision_id);
+  const signal = db.prepare('SELECT at, version, score, setup, mcap, price FROM decisions WHERE id = ?').get(o.decision_id);
   if (!signal || signal.version !== version(s) || (o.lane !== 'random' && Date.now() - signal.at > 180000)) {
     giveUp(o, 'signal expired or strategy changed'); return false;
   }
@@ -77,7 +77,7 @@ function buy(o, price, liq, s) {
   const stop = f.fill * (1 - s.stopLossPct / 100);
   const r = db.prepare(`INSERT INTO positions (lane, chain, token, pair, symbol, name, opened_at, entry_price, entry_mcap, entry_liq, size_usd, qty, remaining, cost_usd,
     peak_price, stop_price, last_price, last_liq, last_seen, decision_id, version, setup, score, first_usd, conviction) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(o.lane, o.chain, o.token, o.pair, o.symbol, o.name, Date.now(), f.fill, signal.mcap > 0 ? signal.mcap : null, liq, o.usd, f.qty, f.qty, o.usd, price, stop, price, liq, Date.now(),
+    .run(o.lane, o.chain, o.token, o.pair, o.symbol, o.name, Date.now(), f.fill, signal.mcap > 0 && signal.price > 0 ? signal.mcap * f.fill / signal.price : null, liq, o.usd, f.qty, f.qty, o.usd, price, stop, price, liq, Date.now(),
       o.decision_id, signal.version, signal.setup, signal.score, o.usd, o.conviction || null);
   const pid = Number(r.lastInsertRowid);
   db.prepare("INSERT INTO fills (position_id, at, side, quote_price, fill_price, qty, usd, fee_usd, impact_pct, reason) VALUES (?, ?, 'buy', ?, ?, ?, ?, ?, ?, ?)")

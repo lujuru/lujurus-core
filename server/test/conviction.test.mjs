@@ -69,3 +69,10 @@ test('an add is refused when the coin fell back, closed, or took profit; and a n
   db.prepare('UPDATE positions SET tp1_done = 1 WHERE id = ?').run(p.id); assert.equal(add(1.3), false); assert.equal(pos(d).cost_usd, 40);
   const v = version(settings()); saveSettings({ addUsd: 0 }); assert.equal(version(settings()), v, 'these settings do not reset what it learned'); assert.equal(addMore(pos(d), 2, 80e3, live, settings())[1], 'off');
 });
+test('the entry market cap belongs to the price it really paid', () => {
+  const d = decision(); db.prepare('UPDATE decisions SET price = 1, mcap = 400000 WHERE id = ?').run(d.id);
+  assert.equal(settle(order('early', d, 40), 1.2, 80e3), true); const p = db.prepare("SELECT * FROM positions WHERE decision_id = ? AND lane = 'early'").get(d.id);
+  assert.ok(Math.abs(p.entry_mcap / 400000 - p.entry_price) < 1e-9 && p.entry_mcap > 480000, String(p.entry_mcap));
+  db.prepare('UPDATE positions SET entry_mcap = 400000 WHERE id = ?').run(p.id); assert.ok(desk.fixEntryCaps() >= 1);
+  assert.ok(Math.abs(desk.db.prepare('SELECT entry_mcap m FROM positions WHERE id = ?').get(p.id).m - p.entry_mcap) < 1e-6, 'older trades are put right');
+});
