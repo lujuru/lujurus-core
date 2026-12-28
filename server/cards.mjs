@@ -345,6 +345,9 @@ function pieces(b) {
   }
   return [];
 }
+// What a drawn card says, so the website can show the same thing as text (posts.mjs).
+const specs = new WeakMap();
+export const specOf = png => specs.get(png) || null;
 export function sheet({ kicker, title, tag, side, sideColor, sub, blocks = [], foot, at = Date.now() }) {
   const T = title ? wrap('bold30', title, IW - (side ? Math.min(230, ruler.measure('bold30', side)) + 16 : 0), 2) : [], U = sub ? wrap('sans16', sub, IW, 3) : [];
   const headH = 74 + (T.length ? T.length * 38 + 4 : 0) + (U.length ? U.length * 23 + 6 : 0), tail = foot ? 52 : 30;
@@ -357,7 +360,7 @@ export function sheet({ kicker, title, tag, side, sideColor, sub, blocks = [], f
     if (pages.at(-1).length && y + need + tail > PAGE && y + rest + tail > PAGE + 130) { pages.push([]); y = 74; }
     pages.at(-1).push([y, p]); y += p.h + p.gap;
   });
-  return pages.map((page, n) => {
+  const out = pages.map((page, n) => {
     const last = page.at(-1), H = Math.round(Math.max(150, (last ? last[0] + last[1].h : headH) + tail + 6)), c = new Card(SW, H);
     c.gradient(C.bg1, C.bg2); c.rect(12, 12, SW - 24, H - 24, 22, C.card, { border: C.line });
     const right = pages.length > 1 ? `${n + 1} OF ${pages.length}` : stamp(at), rw = c.measure('mono13', right, 1);
@@ -371,5 +374,7 @@ export function sheet({ kicker, title, tag, side, sideColor, sub, blocks = [], f
     if (foot) c.text('mono11', foot.toUpperCase(), IN, H - 44, C.ink3, { spacing: 1, max: IW });
     return c.png();
   });
+  if (out[0]) specs.set(out[0], { kicker, title, side, sideColor, sub, foot, blocks: blocks.filter(Boolean) });
+  return out;
 }
 export const colors = C, sinceText = ms => dur(Math.max(0, ms));

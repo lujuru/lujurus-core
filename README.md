@@ -38,6 +38,7 @@ Code for John's own server (Oracle Cloud Always Free: 4 Arm cores, 24 GB memory,
   before, and what changes. Saved in the `debriefs` table, posted to `logs`, shown on HQ's Brain tab. A weekly card sums it up.
   Scores move only through patterns over many coins, never one trade. `learnStops` turns a warning sign into "do not buy"
   when it lost in both halves of the trades and did worse than coins without it (at most 3 rules, rechecked every 30 minutes).
+- `server/posts.mjs` keeps every card the bot posts in Discord by itself, with its full text. HQ's Log page shows the same feed.
 - `unproven` in `server/analyst.mjs`: outside Solana, a coin with no holder data is not bought, and one without a proven
   liquidity lock must be a day old with 300 holders and $50k in the pool. Coins named after company stocks are refused.
 - `LANES` and `exitRules` in `server/desk.mjs`. Main, Early and Momentum use the exits in settings. `server/hold.mjs` judges every open coin every 5 minutes on pool, buyers, activity, safety and story, never on price. Strong coins (only kinds that held up before on their chain) skip the "went nowhere" limit, with the same stop loss; weak ones are sold once they lose money. It also turns the desk's own closed trades into score points (after 20 coins, at most 8 either way). Runner buys what Main buys and holds longer. Revival buys coins past Main's age limit (up to 60 days) when they wake up, and holds like Runner. Random is the control.

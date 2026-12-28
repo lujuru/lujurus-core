@@ -7,7 +7,7 @@
 //   A day or more after a sale it looks once more: a coin that ran 50% higher after being sold gets a second entry.
 import { db, kv, settings, CHAINS, LANES } from './desk.mjs';
 import { traits, LABEL } from './study.mjs';
-import { fromTrades } from './hold.mjs';
+import { fromTrades, tradeLessons } from './hold.mjs';
 import { reasonText } from './executor.mjs';
 import { sheet, coinLabel, colors as C, money, signed, pct, sinceText } from './cards.mjs';
 
@@ -98,7 +98,7 @@ const save = (kind, rows, e, at) => db.prepare('INSERT INTO debriefs (at, kind, 
 export function entryCard(e, rows) {
   const lanes = rows.map(x => LANES[x.lane]?.name || x.lane), sum = rows.reduce((a, x) => a + x.cost_usd, 0);
   return { files: sheet({ kicker: e.kind === 'buy' ? 'Trade diary · bought' : e.kind === 'later' ? 'Trade diary · looking back' : 'Trade diary · sold', title: e.title, side: e.kind === 'sell' ? signed(e.pnl) : null, sideColor: e.pnl > 0 ? C.up : C.down, sub: `${CHAINS[rows[0].chain]?.label || rows[0].chain} · ${list(lanes)} · ${money(sum)} of paper money`, blocks: e.lines.flatMap(([h, t]) => [{ head: h }, { text: t }]) }),
-    alt: `${e.title}. ${e.lines.map(([h, t]) => `${h}: ${t}`).join(' ')}`, color: e.kind === 'buy' ? 0x075abe : (e.pnl ?? 1) > 0 ? 0x027756 : 0xbd3549, token: rows[0].token, chain: rows[0].chain };
+    alt: `${e.title}. ${e.lines.map(([h, t]) => `${h}: ${t}`).join(' ')}`, color: e.kind === 'buy' ? 0x075abe : (e.pnl ?? 1) > 0 ? 0x027756 : 0xbd3549, sale: e.kind === 'sell', token: rows[0].token, chain: rows[0].chain };
 }
 // One round: new buys, new sales, then sales worth a second look. Returns the cards to post.
 export function round(now = Date.now(), wait = 45e3) {
@@ -132,7 +132,9 @@ export function lessonsCard() {
 export function startDebriefs({ post }) {
   let looked = 0;
   const go = () => { try {
-    for (const c of round()) post(c);
+    const news = round(); for (const c of news) post(c);
+    // Right after every sale, not on a timer: the next coin is scored with this one's lesson already in.
+    if (news.some(c => c.sale)) { kv.set('trade-lessons', tradeLessons()); looked = 0; }
     if (Date.now() - looked > 30 * 60e3) { looked = Date.now(); const old = kv.get('diary-stops', []), on = learnStops(), c = stopsCard(old, on); kv.set('diary-stops', on); if (c) post(c); }
     if (Date.now() - kv.get('lessons-sent', 0) > 7 * DAY) { const c = lessonsCard(); if (c.n) { kv.set('lessons-sent', Date.now()); post(c); } }
   } catch (e) { console.error('trade diary', e.message); } };

@@ -5,8 +5,9 @@ import { bot, cards } from './bots.mjs';
 import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart, exitRules } from './desk.mjs';
 import { tradeCard, dailyCard, signalCard, sheet, money, signed } from './cards.mjs';
 import { startAftermath } from './aftermath.mjs';
-import { startStudy } from './study.mjs';
-import { startDebriefs } from './debrief.mjs';
+import { startStudy, report } from './study.mjs';
+import { keep, backfill } from './posts.mjs';
+import { startDebriefs, lessonsCard } from './debrief.mjs';
 import { buyingMessage } from './buying.mjs';
 import { reasonText } from './executor.mjs';
 import { coinLogo } from './lookup.mjs';
@@ -39,7 +40,7 @@ function coinBits(chain, token, color) {
   const btn = [copyButton(token), { type: 2, style: 5, label: 'Chart', url: chart }];
   if (chain === 'solana') btn.push({ type: 2, style: 5, label: 'Solscan', url: `https://solscan.io/token/${token}` });
   if (chain === 'solana' && /pump$/i.test(token)) btn.push({ type: 2, style: 5, label: 'pump.fun', url: `https://pump.fun/coin/${token}` });
-  return { embed: { description: '```\n' + token + '\n```', color }, components: [{ type: 1, components: btn }] };
+  return { chain, token, embed: { description: '```\n' + token + '\n```', color }, components: [{ type: 1, components: btn }] };
 }
 async function send(msg, png, filename, to = alertSettings().channelId) {
   if (!token) throw new Error('DISCORD_TOKEN is not set on the server');
@@ -75,7 +76,11 @@ async function pump() {
   try {
     while (queue.length) {
       const job = queue[0];
-      try { const { msg, png, filename, to } = await job(); await send(msg, png, filename, to); queue.shift(); job.sent?.(); me?.done(`Sent ${filename}`); }
+      try {
+        const { msg, png, filename, to } = await job();
+        // Also on the website (posts.mjs). A retry does not save it twice.
+        if (!job.kept) { job.kept = true; try { keep({ msg, png, filename }, !to ? 'activity' : to === channelId(kv, 'wins') ? 'wins' : to === channelId(kv, 'logs') ? 'logs' : 'activity'); } catch (e) { console.error('keeping a post', e.message); } }
+        await send(msg, png, filename, to); queue.shift(); job.sent?.(); me?.done(`Sent ${filename}`); }
       catch (e) {
         if (e.wait || e.transient) {
           job.retries = (job.retries || 0) + 1;
@@ -111,7 +116,7 @@ export function tradeJob(kind, posId, at = Date.now()) {
       reasonText: reasonText(f.reason || p.exit_reason || ''), setup: p.setup || d?.setup, score: p.score ?? d?.score, s: exitRules(p.lane, settings()) });
     const col = side === 'buy' ? 0x075abe : side === 'partial' || pnl >= 0 ? 0x027756 : 0xbd3549;
     const alt = `Paper trade, ${p.lane} lane. ${side === 'buy' ? 'Bought' : side === 'partial' ? 'Took profit on part of' : 'Sold'} ${coinName(p)}. Invested ${money(p.cost_usd)}.${side === 'sell' ? ` Result ${signed(pnl)}, ${reasonText(f.reason || p.exit_reason || '')}.` : ''}`;
-    return { msg: { ...coinBits(p.chain, p.token, col), alt }, png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
+    return { msg: { ...coinBits(p.chain, p.token, col), alt, position: p.id }, png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
   };
 }
 // Pings John in the wins channel. His rule (Dec 28): one plain sentence, "I bought X", nothing else. The card holds the details.
@@ -159,14 +164,15 @@ export function dailyJob(title = 'Daily P&L', allTime = false) {
     const series = db.prepare("SELECT at, equity FROM equity WHERE lane = 'main' AND at >= ? ORDER BY at").all(since).map(r => [r.at, r.equity]);
     const png = dailyCard({ at: Date.now(), lanes, series, title, span: allTime ? 'so far' : 'today' });
     const main = lanes.find(l => l.id === 'main') || lanes[0] || { today: 0, equity: 0 };
-    return { msg: { embed: { color: (main.today || 0) >= 0 ? 0x027756 : 0xbd3549 } }, png, filename: 'daily-pnl.png' };
+    const alt = `${title}. ${lanes.map(l => `${l.name}: ${signed(l.today)} ${allTime ? 'so far' : 'today'}, ${l.trades} closed trades, ${l.open} open, ${money(l.equity)} in total`).join('. ')}.`;
+    return { msg: { alt, embed: { color: (main.today || 0) >= 0 ? 0x027756 : 0xbd3549 } }, png, filename: 'daily-pnl.png' };
   };
 }
 function signalJob(decId) {
   return async () => {
     const d = db.prepare('SELECT * FROM decisions WHERE id = ?').get(decId);
     if (!d) throw new Error('decision gone');
-    return { msg: coinBits(d.chain, d.token, 0x075abe), png: signalCard(d, parse(d.steps, [])), filename: `signal-${d.id}.png` };
+    return { msg: { ...coinBits(d.chain, d.token, 0x075abe), alt: `Signal: ${d.symbol}, ${d.verdict}, score ${Math.round(d.score || 0)}` }, png: signalCard(d, parse(d.steps, [])), filename: `signal-${d.id}.png` };
   };
 }
 
@@ -231,6 +237,7 @@ export function startAlerts() {
   }
   // John asked on Dec 28 why it buys less. One report, sent once; /bots shows the same any time.
   if (token && !kv.get('buying-sent', false)) setTimeout(() => enqueue(asLog(Object.assign(async () => { const m = buyingMessage(); return { png: m.files, filename: 'buying.png', msg: { alt: m.alt, embed: { color: 0x075abe } } }; }, { sent: () => kv.set('buying-sent', true) }))), 60e3).unref();
+  try { backfill([() => { const c = lessonsCard(); return c.n ? c : null; }, () => kv.get('study-sent', false) ? { files: report().files } : null]); } catch (e) { console.error('older posts', e.message); }
   startDebriefs({ post: c => token && enqueue(asLog(async () => ({ png: c.files, filename: 'diary.png', msg: { alt: c.alt, ...(c.token ? coinBits(c.chain, c.token, c.color) : { embed: { color: c.color } }) } }))) });
   startStudy({ post: token ? (r, sent) => enqueue(asLog(Object.assign(async () => ({ png: r.files, filename: 'long-look.png', msg: { alts: r.alts, embed: { color: 0x075abe } } }), { sent }))) : null });
   if (token) startAftermath({ post: (cards, sent) => enqueue(asLog(Object.assign(async () => ({ png: cards(), filename: 'after-the-sale.png', msg: { embed: { color: 0x075abe } } }), { sent }))) });

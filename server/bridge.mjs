@@ -11,6 +11,7 @@ import { startExecutor, reasonText } from './executor.mjs';
 import { startManager, closeByYou } from './manager.mjs';
 import { startBrain, relearn } from './brain.mjs';
 import { diary } from './debrief.mjs';
+import { posts } from './posts.mjs';
 import { startBackup, backups, reviewText } from './backup.mjs';
 import { audit } from './audit.mjs';
 import { replaceToken } from './token.mjs';
@@ -100,7 +101,7 @@ function brainOut() {
   const b = kv.get('brain', {}), s = settings();
   const laneCompare = Object.keys(LANES).map(id => ({ id, name: LANES[id].name, ...laneStats(id) }));
   const versions = db.prepare("SELECT version, lane, COUNT(*) n, SUM(CASE WHEN pnl_usd > 0 THEN 1 ELSE 0 END) w, SUM(pnl_usd) pnl FROM positions WHERE status = 'closed' GROUP BY version, lane ORDER BY MAX(closed_at) DESC LIMIT 30").all();
-  return { ...b, trades: kv.get('trade-lessons', null), diary: diary(20), audit: audit(7), laneCompare, versions, current: version(s), settings: { stopLossPct: s.stopLossPct, tp1Pct: s.tp1Pct, feePct: s.feePct, slipPct: s.slipPct } };
+  return { ...b, trades: kv.get('trade-lessons', null), diary: diary(20), stops: kv.get('diary-stops', []), audit: audit(7), laneCompare, versions, current: version(s), settings: { stopLossPct: s.stopLossPct, tp1Pct: s.tp1Pct, feePct: s.feePct, slipPct: s.slipPct } };
 }
 
 function reset(what) {
@@ -165,6 +166,7 @@ export async function traderApi(method, pathname, query, body) {
       return [200, { equity: out, start: Object.fromEntries(Object.keys(LANES).map(id => [id, kv.get('start-' + id, settings().startBalance)])) }];
     }
     if (p === '/events') return [200, { events: events(Math.min(300, +query.get('limit') || 100), +query.get('since') || 0) }];
+    if (p === '/posts') return [200, { posts: posts(query.get('channel'), +query.get('limit') || 60, +query.get('before') || Infinity) }];
     if (p === '/review') return [200, { text: reviewText(), backups: backups() }];
     if (p === '/alerts') return [200, alertStatus()];
     if (p === '/settings') return [200, { settings: settings(), defaults: DEFAULTS, chains: CHAINS, lanes: LANES, version: version() }];
