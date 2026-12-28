@@ -15,6 +15,7 @@
 //                setup that keeps losing.
 //   7 Decision   score against your minimum; BUY needs a setup and a clean safety step.
 // A missing source is "unknown", never a fail; only measured problems reject.
+import { stopped } from './debrief.mjs';
 import { bot, post, read } from './bots.mjs';
 import { fromTrades } from './hold.mjs';
 import { holdPoints } from './study.mjs';
@@ -321,7 +322,9 @@ async function think(row, s, brain) {
   // Dec 28: ULc, a 30-minute-old fake stock on BNB, was bought because GoPlus had no holder or lock data and nothing looked wrong.
   // It was drained in 3 minutes. Missing facts are not good news.
   const gap = unproven(row.chain, row.name, f, d.liq);
-  if (gap) { const no = gap.fail; step('Safety', no ? 'fail' : 'wait', `${gap.text}.`); f.safety = no ? 'danger' : 'unknown'; return done(no ? 'REJECT' : 'WATCH', score, (no ? 'failed safety: ' : '') + gap.text); }
+  if (gap) { const no = gap.fail; step('Safety', no ? 'fail' : 'wait', `${gap.text}.`); f.safety = no ? 'danger' : 'unknown'; f.blocked = gap.text; return done(no ? 'REJECT' : 'WATCH', score, (no ? 'failed safety: ' : '') + gap.text); }
+  const rule = stopped(f);
+  if (rule) { f.blocked = `my own trades: ${rule.lost} of ${rule.n} coins where ${rule.text} lost money`; step('Own trades', 'wait', `${rule.lost} of ${rule.n} coins where ${rule.text} lost money. Not bought.`); return done('WATCH', score, f.blocked); }
   step('Safety', safe.state === 'clean' ? 'ok' : 'warn', `${safe.source ? safe.source + ': ' : ''}${safe.detail}.`);
   score += safe.state === 'clean' ? 4 : safe.state === 'warnings' ? -2 : -4;
 

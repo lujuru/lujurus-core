@@ -1,8 +1,9 @@
 // The trade diary. For every coin it buys, the desk writes down why, and when it sells, what happened, what it could have
 // known beforehand, how often that went wrong before, and what it does with that. Saved in the desk database, posted in logs.
 //   One coin is one entry, however many lanes traded it.
-//   One bad trade is a story, not a rule: scores move only through tradeLessons (hold.mjs) and the long look (study.mjs),
-//   which need the same thing to happen many times. The entry says plainly whether anything changes.
+//   One bad trade is a story, not a rule. Scores move through tradeLessons (hold.mjs) and the long look (study.mjs), and a
+//   warning sign becomes a hard "do not buy" (learnStops) only when it lost clearly in both the older and the newer half of
+//   the trades, and did worse than coins without it. The Random lane ignores these, so it keeps testing whether they are right.
 //   A day or more after a sale it looks once more: a coin that ran 50% higher after being sold gets a second entry.
 import { db, kv, settings, CHAINS, LANES } from './desk.mjs';
 import { traits, LABEL } from './study.mjs';
@@ -33,11 +34,29 @@ export const signs = f => SIGNS.filter(([, , t]) => t(f || {})).map(([id, text])
 // Every finished coin so far: its result, and which signs it showed.
 function past(before = Infinity) {
   const coins = new Map();
-  for (const r of db.prepare(`SELECT p.*, d.features FROM positions p LEFT JOIN decisions d ON d.id = p.decision_id WHERE p.status = 'closed' AND p.cost_usd > 0 AND p.pnl_usd IS NOT NULL AND COALESCE(p.exit_reason,'') NOT IN ('DATA_LOST','RESET','CLOSED_BY_YOU')`).all()) {
+  for (const r of db.prepare(`SELECT p.*, d.features FROM positions p LEFT JOIN decisions d ON d.id = p.decision_id WHERE p.status = 'closed' AND p.cost_usd > 0 AND p.pnl_usd IS NOT NULL AND COALESCE(p.exit_reason,'') NOT IN ('DATA_LOST','RESET','CLOSED_BY_YOU') ORDER BY p.closed_at`).all()) {
     if (r.closed_at >= before) continue;
-    const k = r.chain + ':' + r.token, x = coins.get(k) || { pnl: 0, cost: 0, f: parse(r.features, {}), pulled: false, reason: r.exit_reason }; x.pnl += r.pnl_usd; x.cost += r.cost_usd; x.pulled ||= r.exit_reason === 'LIQUIDITY_PULLED'; coins.set(k, x);
+    const k = r.chain + ':' + r.token, x = coins.get(k) || { pnl: 0, cost: 0, f: parse(r.features, {}), at: r.closed_at, pulled: false, reason: r.exit_reason }; x.pnl += r.pnl_usd; x.cost += r.cost_usd; x.pulled ||= r.exit_reason === 'LIQUIDITY_PULLED'; coins.set(k, x);
   }
   return [...coins.values()];
+}
+/* ---------- rules it makes for itself ---------- */
+const NEED = 20, EACH = 8, LOSS = -0.08, WORSE = 0.08, MOST = 3;
+export function learnStops(now = Date.now()) {
+  const all = past().filter(x => x.at > now - 90 * DAY).map(x => ({ ...x, net: Math.max(-1, Math.min(1.5, x.pnl / x.cost)) })), half = all.length >> 1, avg = a => a.reduce((n, x) => n + x.net, 0) / (a.length || 1), out = [];
+  for (const [id, text, test] of SIGNS) {
+    const parts = [all.slice(0, half), all.slice(half)].map(h => [h.filter(x => test(x.f)), h.filter(x => !test(x.f))]), yes = parts.flatMap(p => p[0]);
+    if (yes.length < NEED || !parts.every(([y, n]) => y.length >= EACH && n.length >= EACH && avg(y) < LOSS && avg(y) < avg(n) - WORSE)) continue;
+    out.push({ id, text, n: yes.length, lost: yes.filter(x => x.pnl <= 0).length, net: avg(yes), rest: avg(parts.flatMap(p => p[1])) });
+  }
+  return out.sort((a, b) => a.net - b.net).slice(0, MOST);
+}
+// The rule that forbids this coin, or null.
+export function stopped(f) { const on = kv.get('diary-stops', []); return on.length ? on.find(x => SIGNS.find(s => s[0] === x.id)?.[2](f || {})) || null : null; }
+function stopsCard(old, on) {
+  const added = on.filter(x => !old.some(y => y.id === x.id)), gone = old.filter(x => !on.some(y => y.id === x.id)); if (!added.length && !gone.length) return null;
+  const lines = [...added.map(x => ['I stop buying these', `Coins where ${x.text}. ${x.lost} of ${x.n} lost money, ${pct(x.net * 100, 0)} on average. Coins without that: ${pct(x.rest * 100, 0)}.`]), ...gone.map(x => ['Allowed again', `Coins where ${x.text}. The newer trades no longer show it is a problem.`])];
+  return { files: sheet({ kicker: 'Trade diary · my own rules', title: added.length ? 'New rule from my trades' : 'I dropped a rule', sub: 'True in both the older and the newer half of the trades.', foot: 'The Random lane still buys them, to keep testing this', blocks: lines.flatMap(([h, t]) => [{ head: h }, { text: t }]) }), alt: `My own rules changed. ${lines.map(([h, t]) => `${h}: ${t}`).join(' ')}`, color: 0x075abe };
 }
 const cap = s => s[0].toUpperCase() + s.slice(1), list = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a.at(-1);
 
@@ -59,7 +78,7 @@ export function sellEntry(rows, now = Date.now()) {
   const R = p.exit_reason, cause = R === 'LIQUIDITY_PULLED' ? 'pulled' : won ? 'won' : peak >= 20 ? 'gave back' : R === 'STOP_LOSS' ? 'fell' : 'went nowhere';
   const what = { pulled: `The money in the pool was taken out${liqDrop > 0 ? ` (${Math.round(liqDrop)}% gone)` : ''} ${held} after buying. There was nothing left to sell into.`,
     won: `It rose ${pct(peak, 0)} at its best and was sold after ${held}: ${reasonText(R)}.`, 'gave back': `It was up ${pct(peak, 0)} at its best, then fell back. Sold after ${held}: ${reasonText(R)}.`,
-    fell: `It went ${peak > 3 ? `up only ${pct(peak, 0)}` : 'straight'} down to the stop, ${held} after buying.`, 'went nowhere': `Nothing happened. Sold after ${held}: ${reasonText(R)}.` }[cause];
+    fell: `It went ${peak > 3 ? `up ${pct(peak, 0)} at most, then` : 'straight'} down to the stop, ${held} after buying.`, 'went nowhere': `Nothing happened. Sold after ${held}: ${reasonText(R)}.` }[cause];
   // How coins with the same sign did before this one. The most telling sign is the one that went wrong most often.
   const seen = bad.map(x => { const same = before.filter(y => SIGNS.find(s => s[0] === x.id)[2](y.f)); return { ...x, n: same.length, lost: same.filter(y => y.pnl <= 0).length, pulled: same.filter(y => y.pulled).length }; });
   const key = (cause === 'pulled' && seen.find(x => ['who', 'lock'].includes(x.id))) || seen.filter(x => x.n >= 5).sort((a, b) => b.lost / b.n - a.lost / a.n)[0] || seen[0];
@@ -67,9 +86,11 @@ export function sellEntry(rows, now = Date.now()) {
   const count = key ? key.n ? `Before this, ${key.lost} of ${key.n} coins where ${key.text} lost money${key.pulled ? `, ${key.pulled} of them drained` : ''}.` : `This is the first finished coin where ${key.text}.` : `Before this, ${before.filter(x => x.pnl > 0).length} of ${before.length} coins made money.`;
   const pts = fromTrades({ ...f, chain: p.chain }, kv.get('trade-lessons', null), p.name, p.symbol), n = kv.get('trade-lessons', null)?.chains?.[p.chain]?.n || 0, need = 20, where = CHAINS[p.chain]?.label || p.chain;
   const guarded = p.chain !== 'solana' && bad.some(x => x.id === 'who' || (x.id === 'lock' && (f.ageMin < 1440 || f.liq < 50e3 || f.holders < 300)));
-  const change = guarded && !won ? 'A coin like this is no longer bought: without proof of a lock it must be a day old with 300 holders and $50k in the pool.'
-    : Math.abs(pts) >= 0.5 ? `Coins like this now get ${pts > 0 ? '+' : '−'}${Math.abs(pts).toFixed(1)} points when it scores them, from ${n} finished coins on ${where}.`
-    : n < need ? `Nothing yet. It has ${n} finished coins on ${where} and changes scores after ${need}.` : 'Nothing. One trade is not a pattern, so it is counted and the rules stay.';
+  const rule = bad.map(x => kv.get('diary-stops', []).find(y => y.id === x.id)).find(Boolean);
+  const change = rule && !won ? `I no longer buy coins where ${rule.text}: ${rule.lost} of ${rule.n} lost money.`
+    : guarded && !won ? 'A coin like this is no longer bought: without proof of a lock it must be a day old with 300 holders and $50k in the pool.'
+    : Math.abs(pts) >= 0.5 ? `Compared with my other ${n} trades on ${where}, coins like this did ${pts > 0 ? 'better' : 'worse'}, so they score ${Math.abs(pts).toFixed(1)} points ${pts > 0 ? 'higher' : 'lower'}.`
+    : n < need ? `Nothing yet. I have ${n} finished coins on ${where} and change scores after ${need}.` : 'Nothing. One trade is not a pattern, so it is counted and the rules stay.';
   return { kind: 'sell', title: cause === 'pulled' ? `${coinLabel(p)} was drained` : `${coinLabel(p)}: ${won ? 'what went right' : 'what went wrong'}`, pnl, cost, cause, lines: [['What happened', what], [won ? 'What I saw' : 'What I could have known', known], ['Seen before', count], ['What changes', change]], signs: bad.map(x => x.id) };
 }
 const save = (kind, rows, e, at) => db.prepare('INSERT INTO debriefs (at, kind, coin, symbol, positions, pnl, cause, entry) VALUES (?,?,?,?,?,?,?,?)').run(at, kind, rows[0].chain + ':' + rows[0].token, coinLabel(rows[0]), JSON.stringify(rows.map(x => x.id)), e.pnl ?? null, e.cause || null, JSON.stringify(e));
@@ -109,8 +130,10 @@ export function lessonsCard() {
     alt: `${n} finished trades, ${signed(total)}. Ended: ${by.map(x => `${x.k} ${x.n} ${signed(x.pnl)}`).join('; ')}. Signs (won/coins/result): ${sg.map(x => `${x.text} ${x.won}/${x.n}/${pct(x.net, 0)}`).join('; ')}.`, color: 0x075abe };
 }
 export function startDebriefs({ post }) {
+  let looked = 0;
   const go = () => { try {
     for (const c of round()) post(c);
+    if (Date.now() - looked > 30 * 60e3) { looked = Date.now(); const old = kv.get('diary-stops', []), on = learnStops(), c = stopsCard(old, on); kv.set('diary-stops', on); if (c) post(c); }
     if (Date.now() - kv.get('lessons-sent', 0) > 7 * DAY) { const c = lessonsCard(); if (c.n) { kv.set('lessons-sent', Date.now()); post(c); } }
   } catch (e) { console.error('trade diary', e.message); } };
   if (kv.get(SINCE, null) == null) kv.set(SINCE, Date.now() - 6 * 3600e3);   // the first time, today's trades are posted too

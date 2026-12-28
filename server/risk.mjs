@@ -17,6 +17,7 @@ export function startRisk() {
 
 // What each lane wants, judged from the Analyst's saved features.
 export function wants(laneId, d, f, s) {
+  if (f.blocked) return [false, f.blocked];   // no lane buys past a missing safety fact or a rule from its own trades
   const safeOk = f.safety === 'clean' || f.safety === 'warnings' || (f.safety === 'unknown' && !s.requireSafety);
   if (laneId === 'main' || laneId === 'runner') return d.verdict === 'BUY' ? [true, 'Analyst said BUY'] : [false, 'not a BUY'];
   if (laneId === 'revival') return f.old && f.revive && safeOk ? [true, 'an older coin waking up, with a score and setup Main would buy'] : [false, 'not an older coin waking up'];
