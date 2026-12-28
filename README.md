@@ -16,7 +16,7 @@ Code for John's own server (Oracle Cloud Always Free: 4 Arm cores, 24 GB memory,
 
 ## Discord channels
 - `server/channels.mjs` makes categories and channels, and moves channels, with the bot's own token. Add a job to `JOBS` and push; the server runs it once within about 3 minutes. The bot's role needs Manage Channels.
-- `wins` gets a call the moment a lane buys a coin (once per coin, not for the Random lane), and a copy of every sale card where the whole trade closed with a profit. All cards still go to the alert channel.
+- `wins` gets a call the moment a lane buys a coin (once per coin, not for the Random lane), and a copy of every sale card where the whole trade closed with a profit. Every trade card goes to `activity` (the alert channel, once called hq). Reports, notices and the daily card go to `logs`.
 - Pings go to the server's owner (rules above `buyPing` in `server/alerts.mjs`): every call in `wins` ("I bought X.") and every card of a trade that closed with a profit.
 - New channels copy the alert channel's permissions.
 - It never deletes or renames. If a job cannot finish, it says why once in the alert channel and keeps trying.
@@ -33,7 +33,7 @@ Code for John's own server (Oracle Cloud Always Free: 4 Arm cores, 24 GB memory,
 - On start the server saves that address on the bot and adds the commands. To add one, extend `COMMANDS` and `answer`.
 
 ## Trade lanes
-- `server/study.mjs` looks every judged coin up again a day or more later (for 21 days), learns per chain which traits held up, and tests that on coins it has not seen before it may add points. The first result is posted once to the alert channel.
-- `LANES` and `exitRules` in `server/desk.mjs`. Main, Early and Momentum use the exits in settings. `server/hold.mjs` judges every open coin every 5 minutes on pool, buyers, activity, safety and story, never on price. Strong coins skip the "went nowhere" limit and get a 30% stop; weak ones are sold once they lose money. It also turns the desk's own closed trades into score points (after 20 coins, at most 8 either way). Runner buys what Main buys and holds longer. Revival buys coins past Main's age limit (up to 60 days) when they wake up, and holds like Runner. Random is the control.
+- `server/study.mjs` looks every judged coin up again a day or more later (for 21 days), learns per chain which traits held up, and tests that on coins it has not seen before it may add points. It also replays each coin with several ways of selling. Each first result is posted once.
+- `LANES` and `exitRules` in `server/desk.mjs`. Main, Early and Momentum use the exits in settings. `server/hold.mjs` judges every open coin every 5 minutes on pool, buyers, activity, safety and story, never on price. Strong coins (only kinds that held up before on their chain) skip the "went nowhere" limit, with the same stop loss; weak ones are sold once they lose money. It also turns the desk's own closed trades into score points (after 20 coins, at most 8 either way). Runner buys what Main buys and holds longer. Revival buys coins past Main's age limit (up to 60 days) when they wake up, and holds like Runner. Random is the control.
 - Decisions on older coins carry `"old":true` and stay out of the Random control and the Brain, so Main's results stay comparable.
 - `server/test/together.test.mjs` runs every bot, HQ's data, the Discord cards and the commands on one made-up market.

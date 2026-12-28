@@ -6,7 +6,7 @@
 //   Went nowhere       still under +10% after your time limit: free the money for something better
 //   Held too long      your maximum hold time, unless the coin is still strong and in profit
 //   Turned weak        nothing behind it any more (hold.mjs) and losing money after the first hour
-// A strong coin is not sold for standing still, gets 30% room below the entry, and a looser trailing stop.
+// A strong coin is not sold for standing still and gets a looser trailing stop. The stop loss is the same for every coin.
 // A missing price never triggers a sell (an outage is not a crash); only after 6 hours without data does it close
 // at the last known price. Also saves each lane's equity every 5 minutes for the charts.
 import { bot } from './bots.mjs';
@@ -34,8 +34,8 @@ export function decide(p, price, liq, r, now, paused = false) {
   const peak = Math.max(p.peak_price || 0, price), age = now - p.opened_at, entry = p.entry_price;
   const strong = p.mood === 'strong', trail = strong ? Math.max(r.trailPct, STRONG.trailPct) : r.trailPct;
   let stop = p.stop_price;
-  // Before the first profit the stop follows the verdict: more room while the coin is strong, back to normal when it is not.
-  if (!paused && p.mood && !p.tp1_done && stop < entry) stop = entry * (1 - (strong ? Math.max(r.stopLossPct, STRONG.stopLossPct) : r.stopLossPct) / 100);
+  // A coin bought under the short-lived 30% stop for strong coins gets the normal one back.
+  if (!paused && !p.tp1_done && stop < entry) stop = Math.max(stop, entry * (1 - r.stopLossPct / 100));
   if (!paused && (p.tp1_done || (r.trailFrom && peak >= entry * (1 + r.trailFrom / 100)))) stop = Math.max(stop, p.tp1_done ? 0 : entry * 1.02, peak * (1 - trail / 100));
   const call = (reason, fraction = 1) => ({ peak, stop, reason, fraction });
   if (liq != null && p.entry_liq && liq < p.entry_liq * 0.6) return call('LIQUIDITY_PULLED');
@@ -50,9 +50,9 @@ export function decide(p, price, liq, r, now, paused = false) {
 // Looks at what is behind the coin and remembers the verdict with the position.
 export function judge(p, d, now = Date.now()) {
   let f = {}; try { f = JSON.parse((p.decision_id && db.prepare('SELECT features FROM decisions WHERE id = ?').get(p.decision_id)?.features) || '{}'); } catch { /* unknown */ }
-  const h = health(d, p, f, Math.max(-1.5, Math.min(1.5, fromTrades(f, kv.get('trade-lessons', null)) / 8 + holdPoints(f, p.name, p.symbol) / 10)));
+  const held = holdPoints(f, p.name, p.symbol), h = health(d, p, f, Math.max(-1.5, Math.min(1.5, fromTrades(f, kv.get('trade-lessons', null)) / 8 + held / 10)));
   if (!h) return;
-  p.health = smooth(p.health, h.points); p.mood = mood(p.health, p.mood); p.health_at = now;
+  p.health = smooth(p.health, h.points); p.mood = mood(p.health, p.mood); if (p.mood === 'strong' && held < STRONG.points) p.mood = 'normal'; p.health_at = now;
   p.health_why = (p.mood === 'weak' ? h.bad : p.mood === 'strong' ? h.good : [...h.bad.slice(0, 2), ...h.good.slice(0, 1)]).slice(0, 3).join(', ');
   db.prepare('UPDATE positions SET health = ?, health_at = ?, mood = ?, health_why = ? WHERE id = ?').run(p.health, now, p.mood, p.health_why, p.id);
 }

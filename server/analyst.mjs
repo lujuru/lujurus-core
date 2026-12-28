@@ -157,7 +157,7 @@ function sellTest(chain, token) {
     return { state: (sell || 0) > 3 || (buy || 0) > 3 ? 'warnings' : 'clean', detail: `Buy tax ${buy ?? '?'}%, sell tax ${sell ?? '?'}%`, source: 'honeypot.is' };
   });
 }
-const GOPLUS = { bsc: 56, base: 8453, robinhood: 4663 };
+const GOPLUS = { bsc: 56, base: 8453, robinhood: 4663, ethereum: 1 };
 function goplusReport(chain, token) {
   if (!GOPLUS[chain]) return Promise.resolve({ state: 'unknown', detail: 'No free safety check for this chain', source: null });
   return cached('g:' + chain + token, 20 * 60e3, async () => {

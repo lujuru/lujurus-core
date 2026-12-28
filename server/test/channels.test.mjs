@@ -51,10 +51,16 @@ test('makes the wins channel in the same category, visible to the same people', 
   assert.equal(ch.filter(c => c.type === 4).length, 2); assert.equal(wins.length, 1);
   assert.equal(wins[0].parent_id, '101'); assert.deepEqual(wins[0].permission_overwrites, who);
   assert.equal(channelId(s.kv, 'wins'), wins[0].id);
-  assert.deepEqual(ch.filter(c => c.parent_id === '101').map(c => c.name), ['hq-chat', 'wins', 'bot-commands']);
+  assert.deepEqual(ch.filter(c => c.parent_id === '101').map(c => c.name), ['activity', 'wins', 'bot-commands', 'logs']);
 });
 test('finds the server owner to ping', async () => {
   const { ownerId } = await import('../channels.mjs');
   const request = async u => Response.json(u.endsWith('/channels/2') ? { guild_id: '9' } : u.endsWith('/guilds/9') ? { owner_id: '77' } : {});
   assert.equal(await ownerId({ token: 't', alertId: '2', request }), '77');
+});
+
+test('renames the HQ chat to activity and makes logs, once', async () => {
+  const ch = base(), s = setup(ch), job = ALL.filter(j => j.id.endsWith('activity-logs')); ch.push({ id: '7', type: 4, name: 'TradeBot' });
+  assert.equal(await s.run(job), true); assert.equal(ch[1].name, 'activity'); assert.ok(channelId(s.kv, 'logs')); assert.equal(ch.filter(c => c.name === 'logs').length, 1);
+  ch[1].name = 'mine'; const n = s.calls.length; await s.run(job); assert.equal(s.calls.length, n, 'his own rename stays');
 });

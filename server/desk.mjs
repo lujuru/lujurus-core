@@ -58,7 +58,7 @@ export function wakingUp(d) {
   const v = d.vol || {}, tx = (d.tx && d.tx.h1) || {}, trades = (tx.buys || 0) + (tx.sells || 0), pc = d.pc || {};
   return (d.liq || 0) >= 25e3 && (v.h1 || 0) >= 5e3 && v.h24 > 0 && v.h1 / (v.h24 / 24) >= 3 && (+pc.h1 || 0) >= 8 && (+pc.m5 || 0) > -5 && trades >= 30 && tx.buys / trades >= 0.55;
 }
-export const CHAINS = { solana: { gecko: 'solana', label: 'Solana' }, bsc: { gecko: 'bsc', label: 'BNB Chain', hp: 56 }, base: { gecko: 'base', label: 'Base', hp: 8453 }, robinhood: { gecko: 'robinhood', label: 'Robinhood Chain' } };
+export const CHAINS = { solana: { gecko: 'solana', label: 'Solana' }, bsc: { gecko: 'bsc', label: 'BNB Chain', hp: 56 }, base: { gecko: 'base', label: 'Base', hp: 8453 }, robinhood: { gecko: 'robinhood', label: 'Robinhood Chain' }, ethereum: { gecko: 'eth', label: 'Ethereum', hp: 1 } };
 // The settings that change how it trades; a change gives a new strategy version so results stay comparable.
 const STRATEGY = ['adaptiveSizing', 'feePct', 'slipPct', 'positionPct', 'maxPositionUsd', 'maxOpen', 'minLiquidity', 'minMcap', 'maxMcap', 'minAgeMin', 'maxAgeHours', 'maxRunPct',
   'stopLossPct', 'tp1Pct', 'tp1SellPct', 'trailPct', 'timeStopMin', 'maxHoldHours', 'minScore', 'requireChart', 'requireSafety', 'chains', 'learning', 'benchLosers'];
@@ -101,6 +101,12 @@ export function openDesk(dataDir) {
     const s = kv.get('settings', null), old = { maxHoldHours: 24, timeStopMin: 60, maxOpen: 5 };
     if (s) { for (const [k, v] of Object.entries(old)) if (s[k] === v) s[k] = DEFAULTS[k]; kv.set('settings', s); }
     kv.set('longer-holds', true);
+  }
+  // Dec 28: he also wants every chain where coins really run. He had switched the other three on himself; Ethereum joins them, once.
+  if (!kv.get('ethereum-on', false)) {
+    const s = kv.get('settings', null);
+    if (s?.chains?.length > 1 && !s.chains.includes('ethereum')) kv.set('settings', { ...s, chains: [...s.chains, 'ethereum'] });
+    kv.set('ethereum-on', true);
   }
   return db;
 }

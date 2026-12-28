@@ -23,8 +23,8 @@ test('a strong coin that stands still is held for days, an ordinary one is let g
   assert.equal(at('strong', 0.98, 15 * DAY).reason, 'MAX_HOLD');
 });
 test('real losses are still cut', () => {
-  assert.equal(at('strong', 0.8, DAY).reason, null); assert.equal(at('strong', 0.69, DAY).reason, 'STOP_LOSS'); assert.equal(at('normal', 0.84, DAY).reason, 'STOP_LOSS');
-  assert.equal(at('normal', 0.8, DAY, { stop_price: 0.7 }).reason, 'STOP_LOSS', 'no longer strong, so the normal stop is back');
+  assert.equal(at('strong', 0.8, DAY).reason, 'STOP_LOSS', 'strong coins get no extra room to fall'); assert.equal(at('normal', 0.84, DAY).reason, 'STOP_LOSS');
+  assert.equal(at('normal', 0.8, DAY, { stop_price: 0.7 }).reason, 'STOP_LOSS', 'an old 30% stop is raised back to normal');
   assert.equal(at('weak', 0.95, 2 * H).reason, 'TURNED_WEAK'); assert.equal(at('weak', 0.95, 0.5 * H).reason, null); assert.equal(at('weak', 1.05, 2 * H).reason, null);
   assert.equal(at('strong', 1.01, DAY, { tp1_done: 1, stop_price: 1.02, peak_price: 1.4 }).reason, 'BREAKEVEN_STOP');
 });
@@ -41,7 +41,9 @@ test('it learns from what it really bought, one lesson per coin, and stays caref
 });
 test('the verdict is saved with the position', () => {
   const id = +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, entry_liq, cost_usd, status, decision_id) VALUES ('main','solana','J','J',1,1,95000,40,'open',?)").run(decision({ safety: 'clean', socials: 2 })).lastInsertRowid, get = () => db.prepare('SELECT * FROM positions WHERE id = ?').get(id);
-  kv.set('trade-lessons', null); judge(get(), alive); assert.equal(get().mood, 'strong'); assert.match(get().health_why, /pool kept its money/);
+  kv.set('trade-lessons', null); judge(get(), alive); assert.equal(get().mood, 'normal', 'no evidence, so not strong');
+  kv.set('long-view', { chains: { solana: { works: true, scale: 1, weights: { socials: { '2 or more': 1 } } } } }); db.prepare('UPDATE decisions SET features = ? WHERE id = ?').run(JSON.stringify({ chain: 'solana', safety: 'clean', socials: 2 }), get().decision_id);
+  judge(get(), alive); assert.equal(get().mood, 'strong'); assert.match(get().health_why, /pool kept its money/);
   for (let i = 0; i < 12; i++) judge(get(), dying); assert.notEqual(get().mood, 'strong');
 });
 test('new limits are the default', () => { assert.equal(DEFAULTS.maxHoldHours, 336); assert.equal(DEFAULTS.timeStopMin, 2880); });

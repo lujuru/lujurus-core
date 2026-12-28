@@ -32,7 +32,7 @@ const usd = n => (n < 0 ? '-$' : '$') + Math.abs(n).toFixed(2);
 // On a phone the box is hard to copy from, so "Copy address" answers with a message that holds only the address.
 // Link buttons open the chart and the coin's page. Nothing links to HQ.
 export const copyButton = token => ({ type: 2, style: 1, label: 'Copy address', custom_id: 'copy:' + token });
-const CHART = { solana: 'solana', bsc: 'bsc', base: 'base', robinhood: 'robinhood' };
+const CHART = { solana: 'solana', bsc: 'bsc', base: 'base', robinhood: 'robinhood', ethereum: 'ethereum' };
 function coinBits(chain, token, color) {
   const chart = `https://dexscreener.com/${CHART[chain] || chain}/${token}`;
   const btn = [copyButton(token), { type: 2, style: 5, label: 'Chart', url: chart }];
@@ -178,8 +178,10 @@ export function noticeJob(title, description, good = false) {
     catch { return { png: null, filename: 'notice', msg: { components, embed: { color, title, description: text } } }; }   // a notice must arrive even if drawing fails
   };
 }
-export const notify = (title, description, good) => enqueue(noticeJob(title, description, good));
-export function testAlert() { return { queued: enqueue(dailyJob('Test card · Daily P&L')) }; }
+// Reports and notices go to the logs channel. Until it exists they go where the trade cards go.
+const asLog = job => Object.assign(async () => ({ ...await job(), to: channelId(kv, 'logs') || undefined }), { sent: job.sent });
+export const notify = (title, description, good) => enqueue(asLog(noticeJob(title, description, good)));
+export function testAlert() { return { queued: enqueue(asLog(dailyJob('Test card · Daily P&L'))) }; }
 export function alertPreview(kind) {
   const p = db.prepare('SELECT id FROM positions ORDER BY id DESC LIMIT 1').get();
   return (kind === 'trade' && p ? tradeJob('buy', p.id) : dailyJob())();
@@ -227,13 +229,13 @@ export function startAlerts() {
     if (!kv.get('ping-user', null)) setTimeout(findOwner, 5e3).unref();
   }
   // John asked on Dec 28 why it buys less. One report, sent once; /bots shows the same any time.
-  if (token && !kv.get('buying-sent', false)) setTimeout(() => enqueue(Object.assign(async () => { const m = buyingMessage(); return { png: m.files, filename: 'buying.png', msg: { alt: m.alt, embed: { color: 0x075abe } } }; }, { sent: () => kv.set('buying-sent', true) })), 60e3).unref();
-  startStudy({ post: token ? (r, sent) => enqueue(Object.assign(async () => ({ png: r.files, filename: 'long-look.png', msg: { alts: r.alts, embed: { color: 0x075abe } } }), { sent })) : null });
-  if (token) startAftermath({ post: (cards, sent) => enqueue(Object.assign(async () => ({ png: cards(), filename: 'after-the-sale.png', msg: { embed: { color: 0x075abe } } }), { sent })) });
+  if (token && !kv.get('buying-sent', false)) setTimeout(() => enqueue(asLog(Object.assign(async () => { const m = buyingMessage(); return { png: m.files, filename: 'buying.png', msg: { alt: m.alt, embed: { color: 0x075abe } } }; }, { sent: () => kv.set('buying-sent', true) }))), 60e3).unref();
+  startStudy({ post: token ? (r, sent) => enqueue(asLog(Object.assign(async () => ({ png: r.files, filename: 'long-look.png', msg: { alts: r.alts, embed: { color: 0x075abe } } }), { sent }))) : null });
+  if (token) startAftermath({ post: (cards, sent) => enqueue(asLog(Object.assign(async () => ({ png: cards(), filename: 'after-the-sale.png', msg: { embed: { color: 0x075abe } } }), { sent }))) });
   // Start from now: never flood the channel with old trades.
   // One card by itself after this update, so John can see alerts reach Discord without pressing anything.
   // It shows the real results so far. Sent once; a later restart does not repeat it.
-  if (token && !kv.get('alert-hello-2', false)) { kv.set('alert-hello-2', true); setTimeout(() => enqueue(dailyJob('Paper desk results so far', true)), 45e3).unref(); }
+  if (token && !kv.get('alert-hello-2', false)) { kv.set('alert-hello-2', true); setTimeout(() => enqueue(asLog(dailyJob('Paper desk results so far', true))), 45e3).unref(); }
   if (kv.get('alert-last', null) == null) kv.set('alert-last', db.prepare('SELECT COALESCE(MAX(id),0) m FROM events').get().m);
   let tick = 0;
   setInterval(() => {
@@ -260,7 +262,7 @@ export function startAlerts() {
     kv.set('alert-last', last);
     // Daily card once a day at the chosen Eastern-time hour.
     const dayKey = etDay();
-    if (a.daily && etParts().h === a.dailyHour && kv.get('alert-daily', '') !== dayKey) { if (enqueue(dailyJob())) kv.set('alert-daily', dayKey); }
+    if (a.daily && etParts().h === a.dailyHour && kv.get('alert-daily', '') !== dayKey) { if (enqueue(asLog(dailyJob()))) kv.set('alert-daily', dayKey); }
     const err = kv.get('alert-error', null);
     if (!err && report) me.beat(`Watching for trades · channel …${a.channelId.slice(-4)}`);
   }, 1e3).unref();   // a fill reaches Discord within a second or two

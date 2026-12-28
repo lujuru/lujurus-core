@@ -3,7 +3,7 @@
 //     DEX Screener   newest boosts, most-boosted, newest token profiles, community takeovers  (every 2 min)
 //     GeckoTerminal  trending pools on each chain you trade                                    (every 5 min)
 //                    brand-new pools on each chain, to get in early                            (every 3 min)
-//                    the busiest pools on each chain, every exchange, 200 deep                 (one page a minute)
+//                    the busiest pools on each chain, every exchange, and each launchpad      (one page a minute)
 //     Pump.fun       its most active coins and the one closest to graduating (Solana)          (every 2 min)
 //     Its own memory: solid coins it saw before, checked again for a comeback (every 5 min, for the Revival lane)
 //   New coins still have to pass the Analyst's age, liquidity and safety checks before anything is bought.
@@ -16,6 +16,9 @@ import { db, get, pairs, settings, running, log, CHAINS, num, wakingUp, OLD_MAX_
 const ROUND = 60e3, META_EVERY = 2 * 60e3, TREND_EVERY = 5 * 60e3, KEEP_MS = 6 * 3600e3, SAMPLES = 180;
 let me = null, lastMeta = 0, lastPump = 0;
 const lastTrend = {}, lastNew = {}, lastComeback = {}, lastBusy = {}, busyPage = {};
+// Launchpads with real trading, by GeckoTerminal's name for them. A coin that leaves one for an exchange is found by the busiest-pools pages.
+export const PADS = { solana: ['stonkfun', 'raydium-launchlab', 'letsbonk-fun', 'meteora-dbc', 'bags-fm', 'pump-fun'], bsc: ['four-meme'], base: ['zora-base', 'virtuals-base', 'bankr'], robinhood: ['pons-v3', 'virtuals-robinhood', 'clanker-robinhood'], ethereum: [] };
+const BUSY_PAGES = 5;
 // GeckoTerminal's free limit is shared by every chain, so each round asks for one chain: the one that has waited longest.
 export const turn = (last, chains, every, now) => { const c = chains.filter(x => now - (last[x] || 0) > every).sort((a, b) => (last[a] || 0) - (last[b] || 0))[0]; if (c) last[c] = now; return c ? [c] : []; };
 const NEW_EVERY = 3 * 60e3, PUMP_EVERY = 2 * 60e3;
@@ -67,14 +70,14 @@ async function discover(s) {
     }
   }
   // The pools with the most trades today on a whole chain: PancakeSwap, Uniswap, Aerodrome, pump.fun and every other exchange or
-  // launchpad there. One page of 20 a minute, 10 pages, chains in turn. This is how a coin nobody paid to promote is still found.
+  // launchpad there. One page of 20 a minute, chains in turn: 5 pages of busiest pools, then each launchpad's own list. This is how a coin nobody paid to promote is still found.
   for (const chain of turn(lastBusy, s.chains, 55e3, now)) {
-    const page = busyPage[chain] = (busyPage[chain] || 0) % 10 + 1;
+    const pads = PADS[chain] || [], page = busyPage[chain] = (busyPage[chain] || 0) % (BUSY_PAGES + pads.length) + 1, pad = pads[page - BUSY_PAGES - 1];
     try {
-      const j = await get(`https://api.geckoterminal.com/api/v2/networks/${CHAINS[chain].gecko}/pools?page=${page}&sort=h24_tx_count_desc`, 'gecko', me);
+      const j = await get(`https://api.geckoterminal.com/api/v2/networks/${CHAINS[chain].gecko}/${pad ? `dexes/${pad}/pools?page=1&sort=h24_volume_usd_desc` : `pools?page=${page}&sort=h24_tx_count_desc`}`, 'gecko', me);
       for (const p of j.data || []) {
         const a = p.attributes || {}, id = p.relationships?.base_token?.data?.id, born = Date.parse(a.pool_created_at);
-        if (id && +a.reserve_in_usd >= s.minLiquidity / 2 && !(now - born > OLD_MAX_DAYS * 864e5)) add(chain, id.slice(id.indexOf('_') + 1), 'busy pool');
+        if (id && +a.reserve_in_usd >= s.minLiquidity / 2 && !(now - born > OLD_MAX_DAYS * 864e5)) add(chain, id.slice(id.indexOf('_') + 1), pad ? 'launchpad' : 'busy pool');
       }
     } catch (e) { if (!e.budget && !e.refused) me.fail(e, 'GeckoTerminal busiest pools did not answer'); }
   }

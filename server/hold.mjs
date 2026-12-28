@@ -1,12 +1,14 @@
 // Is a coin worth holding? Judged on what is behind it, not on its price: money in the pool, buyers, activity, safety and story.
 // The Manager asks every 5 minutes for each open position and keeps a slow average, so one odd reading changes nothing.
-//   Strong   no "went nowhere" limit, more room below the entry (30%), and a looser trailing stop when it runs
+//   Strong   no "went nowhere" limit and a looser trailing stop when it runs. The stop loss stays the same: of 1,358 coins judged,
+//            3% kept their value for 6 days (study.mjs), so more room to fall mostly means a bigger loss.
+//            Only a coin whose kind really did hold up on its own chain can be strong. No evidence means normal.
 //   Normal   your exit settings
 //   Weak     sold once it is losing money after the first hour
 // It also holds the lessons from the desk's own closed trades: what the winners and the losers had in common when bought.
 import { db, buckets, BUCKET_LABEL } from './desk.mjs';
 
-export const STRONG = { stopLossPct: 30, trailPct: 35 }, EVERY = 5 * 60e3;
+export const STRONG = { trailPct: 35, points: 2 }, EVERY = 5 * 60e3;
 // d: the live DEX Screener pair, p: the position, f: what the Analyst knew when it bought, learned: -1 to 1 from past trades.
 export function health(d, p, f = {}, learned = 0) {
   const liq = +d?.liquidity?.usd, v = d?.volume || {}, h24 = +v.h24 || 0, h6 = +v.h6 || 0, tx = d?.txns?.h6 || {}, n = (+tx.buys || 0) + (+tx.sells || 0);

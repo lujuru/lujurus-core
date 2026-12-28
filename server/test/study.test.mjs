@@ -32,3 +32,10 @@ test('pure luck does not pass the fair test', () => {
   assert.ok(passed <= 4, passed + ' of 40');
 });
 test('themes come from the name', () => { assert.equal(st.theme('Doge Killer'), 'animals'); assert.equal(st.theme('memestock'), 'stocks and money'); assert.equal(st.theme('Grok AI'), 'AI'); assert.equal(st.theme('Zzz'), 'something else'); });
+
+test('it tries every way of selling on real prices, once per coin', async () => {
+  db.prepare("UPDATE decisions SET pair = 'P' WHERE token IN ('T3','T5')").run(); const at = db.prepare("SELECT at FROM decisions WHERE token = 'T3'").get().at;
+  globalThis.fetch = async () => Response.json({ data: { attributes: { ohlcv_list: [1, 1.1, 1.4, 3, 6, 2].map((c, i) => [Math.floor(at / 1000) + i * 900, c, c, c, c, 9999]) } } });
+  for (let i = 0; i < 4; i++) await st.trySelling(now); globalThis.fetch = real;
+  const x = st.selling(); assert.ok(x.n >= 1); const by = id => x.plans.find(p => p.id === id); assert.ok(by('half').avg > by('quick').avg, 'letting a big winner run beats selling early'); assert.ok(st.sellingReport(x).files.length);
+});

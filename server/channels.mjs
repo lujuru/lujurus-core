@@ -1,16 +1,18 @@
 // Channel setup: makes categories and channels in John's Discord server with the bot he already runs, when he asks.
 // To make more, add a job with a new id to JOBS. Each job runs once, then John's own changes in Discord win.
-// It only adds and moves. It never deletes or renames, and a moved channel keeps its own permissions.
+// It only adds and moves, and renames where a job says so. It never deletes, and a moved channel keeps its own permissions.
 // New categories and channels copy the alert channel's permissions, so the same people can see them.
 // This repo is public: do not put a private channel name here without asking John.
 const API = 'https://discord.com/api/v10';
 const TEXT = 0, CATEGORY = 4, NEWS = 5;
 
+// rename: old name to new name, only while the channel still has the old name.
 // category: found by name or created. move: a word in the name of one existing text channel. create: new text channels.
 export const JOBS = [
   { id: '2026-12-28-tradebot', category: 'TradeBot', move: ['hq'], create: [] },
   { id: '2026-12-28-wins', category: 'TradeBot', move: [], create: ['wins'] },   // alerts.mjs posts winning trades here
   { id: '2026-12-28-commands', category: 'TradeBot', move: [], create: ['bot-commands'] },   // a place to use the slash commands
+  { id: '2026-12-28-activity-logs', category: 'TradeBot', move: [], create: ['logs'], rename: { hq: 'activity' } },   // trades stay in activity; reports and notices go to logs
 ];
 
 const same = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
@@ -49,9 +51,11 @@ export async function runJob(job, { token, alertId, request }) {
   const channels = await call('GET', `/guilds/${guild}/channels`);
   // Find every channel to move first, so a wrong name changes nothing.
   const permission_overwrites = (channels.find(c => c.id === alertId)?.permission_overwrites || []).map(({ id, type, allow, deny }) => ({ id, type, allow, deny }));
+  const renaming = Object.entries(job.rename || {}).filter(([, to]) => !channels.some(c => c.id === alertId && same(c.name, to))).map(([from, to]) => [pick(channels, from, alertId), to]);
   const moving = job.move.map(w => pick(channels, w, alertId));
   const category = channels.find(c => c.type === CATEGORY && same(c.name, job.category)) || await call('POST', `/guilds/${guild}/channels`, { name: job.category, type: CATEGORY, permission_overwrites });
   for (const c of moving) if (c.parent_id !== category.id) await call('PATCH', '/channels/' + c.id, { parent_id: category.id });
+  for (const [c, name] of renaming) await call('PATCH', '/channels/' + c.id, { name });
   const made = {};
   for (const name of job.create) {
     const c = channels.find(c => c.type === TEXT && c.parent_id === category.id && same(c.name, name)) || await call('POST', `/guilds/${guild}/channels`, { name, type: TEXT, parent_id: category.id, permission_overwrites });

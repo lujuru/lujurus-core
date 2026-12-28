@@ -5,7 +5,8 @@
 //   Honest    one result per coin. A trait counts only if it points the same way in the older and the newer half. The whole
 //             score is tried on coins it has not seen; if it cannot tell good from bad there, it is not used.
 //   Per chain every chain learns from its own coins only. A chain with too few coins gets no points either way.
-import { db, kv, pairs, buckets, BUCKET_LABEL, CHAINS } from './desk.mjs';
+import { db, kv, get, pairs, settings, sameAddress, buckets, BUCKET_LABEL, CHAINS } from './desk.mjs';
+import { replay, PLANS, MORE_PLANS } from './aftermath.mjs';
 import { sheet, colors as C } from './cards.mjs';
 
 const DAY = 864e5, FOLLOW = 21 * DAY, AGAIN = 12 * 3600e3, NEED = 200, MIN_N = 25, K = 30, BATCH = 30;
@@ -114,6 +115,39 @@ export function report(v = learn()) {
   return { files: files.filter(Boolean).flat(), alts, n };
 }
 
+/* ---------- which selling rules would have worked ---------- */
+// Pretends to buy each judged coin at the price it had, and sells it by each set of rules on the real 15-minute prices.
+// Coins that passed the safety check come first, best score first: those are the ones it could really have bought.
+const RULES = [...PLANS, ...MORE_PLANS], REPORT_AT = 120;
+const plansTable = () => db.exec('CREATE TABLE IF NOT EXISTS long_plans (key TEXT PRIMARY KEY, at INTEGER, plans TEXT, safe INTEGER)');
+export async function trySelling(now = Date.now()) {
+  plansTable();
+  const x = db.prepare(`SELECT v.key, v.chain, v.token, v.at, d.pair, d.price, d.features FROM long_view v JOIN decisions d ON d.id = v.decision_id WHERE d.pair IS NOT NULL AND v.at < ? AND v.key NOT IN (SELECT key FROM long_plans)
+    ORDER BY (d.features LIKE '%"safety":"clean"%' OR d.features LIKE '%"safety":"warnings"%') DESC, d.score DESC LIMIT 1`).get(now - 2 * DAY);
+  if (!x) return false;
+  const s = settings(), save = plans => db.prepare('INSERT OR REPLACE INTO long_plans (key, at, plans, safe) VALUES (?, ?, ?, ?)').run(x.key, x.at, plans && JSON.stringify(plans), /"safety":"(clean|warnings)"/.test(x.features) ? 1 : 0);
+  let j; try { j = await get(`https://api.geckoterminal.com/api/v2/networks/${CHAINS[x.chain].gecko}/pools/${x.pair}/ohlcv/minute?aggregate=15&limit=1000&currency=usd&token=base&before_timestamp=${Math.ceil(Math.min(now, x.at + 10 * DAY) / 1000)}`, 'gecko', null); }
+  catch (e) { if (!e.budget && !e.refused && /answered 4/.test(e.message)) save(null); return true; }
+  if (j.meta?.base?.address && !sameAddress(x.chain, j.meta.base.address, x.token)) { save(null); return true; }
+  const cs = (j.data?.attributes?.ohlcv_list || []).map(c => ({ t: c[0] * 1000, c: +c[4] })).filter(c => c.c > 0 && c.t + 9e5 > x.at).sort((a, b) => a.t - b.t);
+  if (cs.length < 3 || cs[0].t > x.at + 2 * 36e5 || cs[0].c > x.price * 5 || cs[0].c < x.price / 5) { save(null); return true; }
+  const p = { opened_at: x.at, entry_price: x.price * (1 + (s.feePct + s.slipPct) / 100) };
+  save(Object.fromEntries(RULES.map(([id, , f]) => [id, +replay(cs, p, f(s), s).toFixed(2)])));
+  return true;
+}
+export function selling() {
+  plansTable();
+  const rows = db.prepare('SELECT plans, at FROM long_plans WHERE plans IS NOT NULL AND safe = 1 ORDER BY at').all().map(r => JSON.parse(r.plans)), half = rows.length >> 1, avg = a => a.reduce((x, y) => x + y, 0) / (a.length || 1);
+  // One coin that did 50x would decide everything, so the middle result and the average without the best 2% are shown too.
+  const cut = a => { const b = [...a].sort((x, y) => x - y); return avg(b.slice(0, Math.max(1, Math.floor(b.length * 0.98)))); };
+  return { n: rows.length, plans: RULES.map(([id, name]) => { const a = rows.map(r => r[id]).filter(Number.isFinite), h = [...a].sort((x, y) => x - y); return { id, name, avg: avg(a), cut: cut(a), mid: h[h.length >> 1] ?? 0, won: a.filter(x => x > 0).length / (a.length || 1), old: avg(a.slice(0, half)), recent: avg(a.slice(half)) }; }) };
+}
+export function sellingReport(x = selling()) {
+  const f = n => (n >= 0 ? '+' : '−') + Math.abs(n).toFixed(1) + '%', list = [...x.plans].sort((a, b) => b.cut - a.cut);
+  return { alts: [`Selling rules on ${x.n} coins that passed safety. Format: rule average/without best 2%/middle/won/older half/newer half. ${x.plans.map(p => `${p.id} ${f(p.avg)}/${f(p.cut)}/${f(p.mid)}/${pc(p.won)}/${f(p.old)}/${f(p.recent)}`).join('; ')}`],
+    files: sheet({ kicker: 'Which way of selling works', title: list[0].cut > 0 ? 'Some rules made money' : 'No selling rule made money on its own', sub: `The same ${x.n} coins that passed the safety check, bought when the bot first judged them and sold by each set of rules. After fees.`, foot: 'Pretend trades on real 15-minute prices', blocks: [{ rows: list.map(p => [p.name, `${f(p.cut)} a trade · won ${pc(p.won)}`, p.cut > 0 ? C.up : C.down]) }, { text: 'The average leaves out the best 2%, so one lucky coin does not decide it.', font: 'sans16' }] }) };
+}
+
 export function startStudy({ post = null } = {}) {
   let busy = false, learned = 0, first = 0;
   setInterval(async () => {
@@ -125,4 +159,12 @@ export function startStudy({ post = null } = {}) {
     } catch (e) { console.error('long look', e.message); }
     finally { busy = false; }
   }, 2500).unref();
+  // GeckoTerminal is shared with the Analyst's charts, so this asks for one coin every 40 seconds.
+  let trying = false;
+  setInterval(async () => {
+    if (trying) return; trying = true;
+    try { table(); await trySelling(); if (post && !kv.get('selling-sent', false)) { const x = selling(); if (x.n >= REPORT_AT) post(sellingReport(x), () => kv.set('selling-sent', true)); } }
+    catch (e) { console.error('selling study', e.message); }
+    finally { trying = false; }
+  }, 40e3).unref();
 }

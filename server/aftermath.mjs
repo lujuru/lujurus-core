@@ -8,6 +8,9 @@ import { tradeLessons } from './hold.mjs';
 import { sheet, coinLabel, colors as C, pct } from './cards.mjs';
 
 const DAY = 864e5, FOLLOW = 7 * DAY, STEP = 15 * 60e3, MIN_VOL = 500, ENOUGH = 30;
+// Tried on every judged coin by study.mjs, next to the ones above.
+export const MORE_PLANS = [['quick', 'Quick: all out at +25%', s => ({ ...s, tp1Pct: 25, tp1SellPct: 100, timeStopMin: 60 })], ['half', 'Half out at +35%, hold the rest for days', s => ({ ...s, tp1SellPct: 50, trailPct: 50, timeStopMin: 1e9, maxHoldHours: 336 })],
+  ['tight', 'Tighter stop (8%), hold winners', s => ({ ...s, stopLossPct: 8, trailPct: 35, timeStopMin: 1440, maxHoldHours: 336 })], ['hour', 'Old rules: 1 hour, 24 hours', s => ({ ...s, timeStopMin: 60, maxHoldHours: 24 })]];
 export const PLANS = [['now', 'Your exit settings', s => s], ['wide', 'Wider stop (25%)', s => ({ ...s, stopLossPct: 25 })],
   ['patient', 'More patient', s => ({ ...s, tp1Pct: 60, tp1SellPct: 33, trailPct: 30, timeStopMin: 240, maxHoldHours: 72 })], ['runner', 'Runner rules', s => exitRules('runner', s)]];
 const table = () => db.exec('CREATE TABLE IF NOT EXISTS after_sale (position_id INTEGER PRIMARY KEY, sold REAL, high REAL, high_at INTEGER, low REAL, last REAL, trades INTEGER, plans TEXT, checked INTEGER, tries INTEGER DEFAULT 0)');
