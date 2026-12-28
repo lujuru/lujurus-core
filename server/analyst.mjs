@@ -15,7 +15,7 @@
 //   7 Decision   score against your minimum; BUY needs a setup and a clean safety step.
 // A missing source is "unknown", never a fail; only measured problems reject.
 import { bot, post, read } from './bots.mjs';
-import { db, get, settings, running, log, kv, version, buckets, CHAINS, num, usd, rpc } from './desk.mjs';
+import { db, get, settings, running, log, kv, version, buckets, CHAINS, num, usd, rpc, wakingUp, OLD_MAX_DAYS } from './desk.mjs';
 
 const ROUND = 30e3, PER_ROUND = 8;
 const RECHECK = { BUY: 10 * 60e3, WATCH: 3 * 60e3, REJECT: 8 * 60e3, BASICS: 20 * 60e3 };
@@ -210,7 +210,11 @@ async function think(row, s, brain) {
   if (d.mcap != null && d.mcap < s.minMcap) basics.push(`market cap ${usd(d.mcap)} is under ${usd(s.minMcap)}`);
   if (d.mcap != null && d.mcap > s.maxMcap) basics.push(`market cap ${usd(d.mcap)} is over ${usd(s.maxMcap)}`);
   if (ageMin != null && ageMin < s.minAgeMin) basics.push(`only ${Math.round(ageMin)} minutes old (minimum ${s.minAgeMin})`);
-  if (ageMin != null && ageMin > s.maxAgeHours * 60) basics.push(`older than ${s.maxAgeHours} hours`);
+  if (ageMin != null && ageMin > s.maxAgeHours * 60) {
+    if (!s.lanes.revival || ageMin > OLD_MAX_DAYS * 1440) basics.push(`older than ${s.maxAgeHours} hours`);
+    else if (!wakingUp(d)) basics.push(`older than ${s.maxAgeHours} hours and not waking up`);
+    else f.old = true;   // only the Revival lane may buy it
+  }
   if (buys >= 10 && sells === 0) basics.push('nobody has sold in the last hour (possible honeypot)');
   if (d.liq && d.mcap && d.liq / d.mcap < 0.03) basics.push('liquidity is under 3% of market cap, too thin to get out');
   if (basics.length) { step('Basics', 'fail', basics.join('; ') + '.'); return done('REJECT', 0, basics[0], { basics: true }); }
@@ -300,12 +304,13 @@ async function think(row, s, brain) {
   else if (benched && total >= s.minScore) { verdict = 'WATCH'; reason = `the Brain benched ${f.setup} setups (they keep losing)`; }
   else if (total >= s.minScore - 15) { verdict = 'WATCH'; reason = f.setup === 'none' && total >= s.minScore ? 'good score but no entry setup yet' : `score ${total}, needs ${s.minScore}`; }
   else { verdict = 'REJECT'; reason = `score ${total} is well under ${s.minScore}`; }
-  step('Decision', verdict === 'BUY' ? 'ok' : verdict === 'WATCH' ? 'wait' : 'fail', `${verdict}: ${reason}.`);
+  if (f.old && verdict === 'BUY') { f.revive = true; verdict = 'WATCH'; reason += `; too old for Main (over ${s.maxAgeHours} hours), so only Revival may buy it`; }
+  step('Decision', f.revive ? 'ok' : verdict === 'BUY' ? 'ok' : verdict === 'WATCH' ? 'wait' : 'fail', `${verdict}: ${reason}.`);
   return { verdict, score: total, base, adj, reason, steps, features: f, price };
 }
 
 let busy = false;
-async function round() {
+export async function round() {
   if (busy) return;
   busy = true;
   try { await cycle(); }

@@ -2,7 +2,7 @@
 // already in your server. Messages carry the coin, its contract address and the result. They never link to
 // HQ or name it: the pictures say "Paper desk" and nothing else.
 import { bot, cards } from './bots.mjs';
-import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart, REVIEWABLE, exitRules } from './desk.mjs';
+import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart, REVIEWABLE, exitRules, NOT_OLD, IS_OLD } from './desk.mjs';
 import { tradeCard, dailyCard, signalCard } from './cards.mjs';
 import { reasonText } from './executor.mjs';
 import { setUpChannels, channelId, ownerId } from './channels.mjs';
@@ -105,8 +105,8 @@ export function tradeJob(kind, posId, at = Date.now()) {
   };
 }
 // Pings John. The rule is his (Dec 28): only on evidence, and only when at least $10 is in it.
-//   Buy    similar past coins (same setup, score within 10 points, one result per coin, last 30 days) made money on
-//          average after costs, and this buy is worth $10 or more at its first target. Too few results means no ping.
+//   Buy    similar past coins (old ones for Revival, new ones otherwise; same setup, score within 10 points, one result per coin, last 30 days) made money on
+//          average after costs, and this buy is worth $10 or more at the take-profit level. Too few results means no ping.
 //   Sale   the whole trade closed with a profit of $10 or more.
 // One buy ping per coin when several lanes buy it. None for the Random lane (a control group that buys without an
 // opinion), and none once the news is over 2 minutes old.
@@ -117,10 +117,10 @@ const pingable = (p, at, user) => p && user && p.lane !== 'random' && Date.now()
 export function evidence(p, s = settings()) {
   if (!p.setup || p.setup === 'none' || p.score == null || p.lane === 'runner') return null;   // Runner repeats Main's buys
   const seen = new Map();
-  for (const r of db.prepare(`SELECT chain, token, label FROM decisions WHERE done = 1 AND label IS NOT NULL AND ${REVIEWABLE} AND setup = ? AND score BETWEEN ? AND ? AND at > ? AND at < ? ORDER BY at DESC`)
+  for (const r of db.prepare(`SELECT chain, token, label FROM decisions WHERE done = 1 AND label IS NOT NULL AND ${REVIEWABLE} AND ${p.lane === 'revival' ? IS_OLD : NOT_OLD} AND setup = ? AND score BETWEEN ? AND ? AND at > ? AND at < ? ORDER BY at DESC`)
     .all(p.setup, p.score - 10, p.score + 10, p.opened_at - 30 * 864e5, p.opened_at)) if (!seen.has(r.chain + r.token)) seen.set(r.chain + r.token, r.label);
   const all = [...seen.values()], n = all.length, wins = all.filter(x => x === 1).length, losses = all.filter(x => x === 0).length, cost = 2 * s.feePct + 2 * s.slipPct;
-  return { n, wins, average: n ? (wins * s.tp1Pct - losses * s.stopLossPct) / n - cost : 0, target: p.cost_usd * (s.tp1Pct - cost) / 100 };
+  return { n, wins, up: s.tp1Pct, down: s.stopLossPct, average: n ? (wins * s.tp1Pct - losses * s.stopLossPct) / n - cost : 0, target: p.cost_usd * (s.tp1Pct - cost) / 100 };
 }
 const worthIt = p => { const e = evidence(p); return e && e.n >= SIMILAR && e.average > 0 && e.target >= PING_USD ? e : null; };
 export function buyPing(posId, at, user = kv.get('ping-user', null)) {
@@ -128,7 +128,7 @@ export function buyPing(posId, at, user = kv.get('ping-user', null)) {
   if (!pingable(p, at, user)) return null;
   const e = worthIt(p);
   if (!e || db.prepare("SELECT * FROM positions WHERE chain = ? AND token = ? AND lane != 'random' AND id < ? AND opened_at > ?").all(p.chain, p.token, p.id, p.opened_at - 30 * 60e3).some(worthIt)) return null;
-  return { ping: user, content: `<@${user}> Just bought ${coinName(p)}. I think it can go up: ${e.wins} of ${e.n} similar coins hit the first target, and they made money on average after costs. First target: about +${usd(e.target)}. Paper trade.` };
+  return { ping: user, content: `<@${user}> Just bought ${coinName(p)}. I think it can go up: ${e.wins} of ${e.n} similar coins gained ${e.up}% before losing ${e.down}%, which makes money on average after costs. At +${e.up}% this one is worth about +${usd(e.target)}. Paper trade.` };
 }
 export function winPing(posId, at, user = kv.get('ping-user', null)) {
   const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);

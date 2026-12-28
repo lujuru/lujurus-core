@@ -16,7 +16,7 @@ function fonts() {
 export const C = {
   bg1: '#f9fcff', bg2: '#e6f0fd', card: '#ffffff', line: '#d7e3f2', ink: '#102444', ink2: '#405671', ink3: '#5d7190', up: '#027756', down: '#bd3549', amb: '#075abe',
   upSoft: '#e3f5ee', downSoft: '#fbe9ec', ambSoft: '#e6f1ff', paper: '#f2b84b', paperInk: '#1b1203', track: '#edf3fb',
-  lane: { main: '#2f6fdb', runner: '#0c8f86', early: '#7c5ce0', momentum: '#e07a2c', random: '#8494ab' },
+  lane: { main: '#2f6fdb', runner: '#0c8f86', revival: '#b0457f', early: '#7c5ce0', momentum: '#e07a2c', random: '#8494ab' },
 };
 const rgb = h => { const n = parseInt(h.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; };
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
@@ -128,7 +128,7 @@ export const pct = (n, d = 1) => n == null || !isFinite(n) ? '--' : (n >= 0 ? '+
 export const short = n => n == null || !isFinite(n) ? '--' : n >= 1e9 ? '$' + (n / 1e9).toFixed(2) + 'B' : n >= 1e6 ? '$' + (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? '$' + (n / 1e3).toFixed(n >= 1e5 ? 0 : 1) + 'k' : '$' + n.toFixed(0);
 const dur = ms => { const m = Math.round(ms / 60e3); return m < 60 ? m + 'm' : m < 1440 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : Math.floor(m / 1440) + 'd ' + Math.floor(m % 1440 / 60) + 'h'; };
 const stamp = t => new Date(t).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).toUpperCase() + ' ET';
-const LANE = { main: 'Main', runner: 'Runner', early: 'Early', momentum: 'Momentum', random: 'Random' };
+const LANE = { main: 'Main', runner: 'Runner', revival: 'Revival', early: 'Early', momentum: 'Momentum', random: 'Random' };
 
 function frame(w, h, lane, at, label) {
   const c = new Card(w, h);

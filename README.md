@@ -26,3 +26,8 @@ Code for John's own server (Oracle Cloud Always Free: 4 Arm cores, 24 GB memory,
 - `/bots` shows what each trade bot is doing. `/coin` shows what the bot decided about a coin, from its address.
 - Discord calls `https://<host>/discord/interactions`. Each call must carry Discord's signature, and only the server's owner gets an answer. Commands only read.
 - On start the server saves that address on the bot and adds the commands. To add one, extend `COMMANDS` and `answer`.
+
+## Trade lanes
+- `LANES` and `exitRules` in `server/desk.mjs`. Main, Early and Momentum use the exits in settings. Runner buys what Main buys and holds longer. Revival buys coins past Main's age limit (up to 60 days) when they wake up, and holds like Runner. Random is the control.
+- Decisions on older coins carry `"old":true` and stay out of the Random control and the Brain, so Main's results stay comparable.
+- `server/test/together.test.mjs` runs every bot, HQ's data, the Discord cards and the commands on one made-up market.

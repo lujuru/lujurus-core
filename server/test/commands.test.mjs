@@ -84,12 +84,20 @@ test('/bots lists only the trade bots, flags trouble, and opens one', async () =
   const one = await c.botsMessage('risk'); assert.match(one.embeds[0].title, /risk: Had an error/); assert.match(JSON.stringify(one.embeds), /No answer/);
   assert.match((await c.botsMessage(null, Date.now() + 700e3)).embeds[0].fields[0].name, /🔴/);
 });
-test('/coin explains the closest call, or says the bot never judged it', () => {
-  const A = 'So11111111111111111111111111111111111111112';
-  assert.match(c.coinMessage('hello').embeds[0].title, /not a coin address/);
-  assert.match(c.coinMessage(A).embeds[0].title, /no decision saved/);
-  const put = (verdict, score) => db.prepare("INSERT INTO decisions (at, chain, token, symbol, verdict, score, steps) VALUES (?,'solana',?,'SKY',?,?,?)").run(now, A, verdict, score, JSON.stringify([{ name: 'Basics', state: 'fail', text: 'older than 96 hours.' }]));
-  put('REJECT', 0); put('WATCH', 55);
-  const m = c.coinMessage(' ' + A + ' ').embeds[0];
-  assert.match(m.title, /SKY · WATCH/); assert.match(m.description, /Checked 2 times.*0 buy signals.*best score/); assert.match(m.fields[0].value, /older than 96 hours/);
+test('/coin explains the closest call, a refusal at the basics, or the rules for a coin it never saw', async () => {
+  const A = 'So11111111111111111111111111111111111111112', real = globalThis.fetch; let list = [];
+  const ask = async a => (await c.coinMessage(a)).embeds[0];
+  globalThis.fetch = async () => Response.json(list);
+  try {
+    assert.match((await ask('hello')).title, /not a coin address/);
+    assert.match((await ask(A)).title, /no decision saved/);
+    list = [{ chainId: 'solana', pairAddress: 'P', priceUsd: '1', baseToken: { address: A, symbol: 'SKY' }, pairCreatedAt: Date.now() - 14 * 864e5, marketCap: 3.8e6, liquidity: { usd: 140e3 } }];
+    assert.match((await ask(A)).description, /14\.0 days old, cap \$3\.80M[\s\S]*4-day limit, so only Revival/);
+    db.prepare("INSERT INTO candidates (key, chain, token, symbol, first_seen, last_seen, checked_at, verdict, note) VALUES (?,'solana',?,'SKY',?,?,?,'BASICS','older than 96 hours and not waking up')").run('solana:' + A, A, now, now, now);
+    const no = await ask(A); assert.match(no.title, /refused at the basics/); assert.match(no.description, /not waking up/);
+    const put = (verdict, score) => db.prepare("INSERT INTO decisions (at, chain, token, symbol, verdict, score, steps) VALUES (?,'solana',?,'SKY',?,?,?)").run(now, A, verdict, score, JSON.stringify([{ name: 'Basics', state: 'fail', text: 'Too thin.' }]));
+    put('REJECT', 0); put('WATCH', 55);
+    const m = await ask(' ' + A + ' ');
+    assert.match(m.title, /SKY · WATCH/); assert.match(m.description, /Checked 2 times.*0 buy signals.*best score/); assert.match(m.fields[0].value, /Too thin/);
+  } finally { globalThis.fetch = real; }
 });

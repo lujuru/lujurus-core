@@ -6,7 +6,7 @@
 // server's owner gets an answer. Commands only read: nothing here can buy, sell or change a setting.
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { db, kv, settings, LANES, exitRules } from './desk.mjs';
+import { db, kv, settings, LANES, exitRules, pairs, CHAINS, OLD_MAX_DAYS } from './desk.mjs';
 import { positionCard, signed, pct, short, money } from './cards.mjs';
 import { positionOut, DESK_BOTS } from './bridge.mjs';
 import { cards } from './bots.mjs';
@@ -55,21 +55,38 @@ export function whyMessage(posId) {
 }
 const say = (title, description, color = 0xbd3549) => ({ embeds: [{ color, title, description }], components: [], attachments: [] });
 
-export function coinMessage(address) {
+export async function coinMessage(address) {
   const token = String(address || '').trim();
   if (!/^[A-Za-z0-9]{20,60}$/.test(token)) return say('That is not a coin address', 'Copy the contract address from DEX Screener or Fomo.');
   // Solana addresses are case-sensitive; the 0x ones are not.
   const same = token.startsWith('0x') ? 'lower(token) = lower(?)' : 'token = ?';
   const all = db.prepare(`SELECT COUNT(*) n, MIN(at) first, MAX(score) best, SUM(verdict = 'BUY') buys FROM decisions WHERE ${same}`).get(token);
   if (!all.n) {
-    const seen = db.prepare(`SELECT symbol, first_seen FROM candidates WHERE ${same}`).get(token);
-    return seen ? say(`${plain(seen.symbol) || 'This coin'} is waiting to be checked`, `The Scanner found it <t:${Math.floor(seen.first_seen / 1000)}:R>. The Analyst has not saved a decision yet.`, 0x075abe)
-      : say('The bot has no decision saved for this coin', 'The Scanner never picked it up, or it left the list before the Analyst saved a decision.');
+    // Coins that fail the basics leave no decision, so say what the pool noted and what the rules make of it now.
+    const seen = db.prepare(`SELECT symbol, first_seen, checked_at, note FROM candidates WHERE ${same}`).get(token);
+    if (seen && seen.checked_at) return say(`${plain(seen.symbol) || 'This coin'} was refused at the basics`, `${plain(seen.note)}.\nChecked <t:${Math.floor(seen.checked_at / 1000)}:R>.`);
+    if (seen) return say(`${plain(seen.symbol) || 'This coin'} is waiting to be checked`, `The Scanner found it <t:${Math.floor(seen.first_seen / 1000)}:R>.`, 0x075abe);
+    return unseen(token);
   }
   // The latest buy signal if there was one, otherwise the closest it came.
   const d = db.prepare(`SELECT * FROM decisions WHERE ${same} ORDER BY verdict = 'BUY' DESC, score DESC, at DESC LIMIT 1`).get(token);
   const m = reasoning(d);
   m.embeds[0].description = `Checked ${all.n} time${all.n === 1 ? '' : 's'} since <t:${Math.floor(all.first / 1000)}:D>, ${all.buys || 0} buy signal${all.buys === 1 ? '' : 's'}. Showing ${d.verdict === 'BUY' ? 'a buy signal' : 'its best score'}.\n` + m.embeds[0].description;
+  return m;
+}
+
+async function unseen(token) {
+  const s = settings(), title = 'The bot has no decision saved for this coin', lost = 'The Scanner never picked it up, or refused it at the basics and has since dropped it.';
+  let p = null;
+  for (const chain of token.startsWith('0x') ? Object.keys(CHAINS).filter(c => c !== 'solana') : ['solana']) { try { p = (await pairs(chain, [token], null)).values().next().value; } catch { /* the price source did not answer */ } if (p) break; }
+  if (!p) return say(title, lost);
+  const days = p.pairCreatedAt ? (Date.now() - p.pairCreatedAt) / 864e5 : null, limit = s.maxAgeHours / 24, cap = p.marketCap || p.fdv, why = [];
+  if (!s.chains.includes(p.chainId)) why.push(`the bot does not trade on ${CHAINS[p.chainId]?.label || p.chainId}`);
+  if (days > OLD_MAX_DAYS) why.push(`it is over ${OLD_MAX_DAYS} days old`); else if (days > limit) why.push(`it is past Main's ${+limit.toFixed(1)}-day limit, so only Revival can buy it, and only while it is waking up`);
+  if ((p.liquidity?.usd || 0) < s.minLiquidity) why.push('its liquidity is under your minimum');
+  if (cap > s.maxMcap) why.push('its market cap is over your maximum'); else if (cap < s.minMcap) why.push('its market cap is under your minimum');
+  const m = say(title, `${lost}\n\n**${plain(p.baseToken.symbol)} right now:** pool ${days == null ? 'age unknown' : days < 1 ? Math.round(days * 24) + ' hours old' : days.toFixed(1) + ' days old'}, cap ${short(cap)}, liquidity ${short(p.liquidity?.usd)}.\n${why.length ? 'Under your rules: ' + why.join('; ') + '.' : 'It passes the size and age rules today.'}`);
+  m.components = [{ type: 1, components: [link({ chain: p.chainId, token })] }];
   return m;
 }
 

@@ -129,7 +129,7 @@ test('a buy pings John only on evidence and $10 or more, once per coin', async (
   for (let i = 0; i < 30; i++) past('t-repeat', 1, 0, 'same');                 // one coin judged 30 times is one result
   const add = (lane, token, setup = 't-good', cost = 40, sym = 'PSY') => +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, cost_usd, status, setup, score) VALUES (?,'solana',?,?,?,1,?,'open',?,78)").run(lane, token, sym, now, cost, setup).lastInsertRowid;
   const a = add('main', 'P1');
-  assert.deepEqual(buyPing(a, now, '77'), { ping: '77', content: '<@77> Just bought PSY. I think it can go up: 15 of 25 similar coins hit the first target, and they made money on average after costs. First target: about +$12.80. Paper trade.' });
+  assert.deepEqual(buyPing(a, now, '77'), { ping: '77', content: '<@77> Just bought PSY. I think it can go up: 15 of 25 similar coins gained 35% before losing 15%, which makes money on average after costs. At +35% this one is worth about +$12.80. Paper trade.' });
   assert.equal(buyPing(add('early', 'P1'), now, '77'), null, 'second lane, same coin');
   for (const setup of ['t-bad', 't-few', 't-repeat', 'none']) assert.equal(buyPing(add('main', 'S' + setup, setup), now, '77'), null, setup);
   assert.equal(buyPing(add('main', 'P5', 't-good', 20), now, '77'), null, 'target under $10');

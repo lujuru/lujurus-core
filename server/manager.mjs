@@ -39,7 +39,7 @@ export function decide(p, price, liq, r, now, paused = false) {
   return call(null);
 }
 
-async function round() {
+export async function round() {
   if (busy) return;
   busy = true;
   try {

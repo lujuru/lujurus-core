@@ -25,7 +25,7 @@ export const DEFAULTS = {
   stopLossPct: 15, tp1Pct: 35, tp1SellPct: 50, trailPct: 20, timeStopMin: 60, maxHoldHours: 24,
   adaptiveSizing: true, minScore: 62, requireChart: true, requireSafety: true, cooldownHours: 12, dailyLossPct: 12,
   feePct: 1, slipPct: 0.5, learning: true, benchLosers: true,
-  lanes: { main: true, runner: true, early: true, momentum: true, random: true },
+  lanes: { main: true, runner: true, revival: true, early: true, momentum: true, random: true },
 };
 // What each setting may be. Anything else sent to the desk is ignored.
 const RULES = {
@@ -40,6 +40,7 @@ const BOOLS = ['adaptiveSizing', 'requireChart', 'requireSafety', 'learning', 'b
 export const LANES = {
   main: { name: 'Main', does: 'Buys what the Analyst calls BUY: a setup, a clean safety check and a score over your minimum.' },
   runner: { name: 'Runner', does: 'Buys what Main buys but holds up to 14 days: sells a quarter at +100%, then trails 35% under the peak. Tests if holding longer pays.' },
+  revival: { name: 'Revival', does: 'Coins too old for Main, up to 60 days, that wake up again: volume at least 3 times normal, price up, buyers ahead. Same score and safety bar as Main, held like Runner.' },
   early: { name: 'Early', does: 'Gets in young: pools under 6 hours and under $300k market cap, no insiders, top 10 wallets under 30%, buyers ahead, not yet run far.' },
   momentum: { name: 'Momentum', does: 'Rides moves already happening: up 25%+ in an hour, trend up, volume speeding up, still under your chase limit.' },
   random: { name: 'Random', does: 'Control group. Each time Main buys, it buys a random coin that passed safety. If Main cannot beat this, the brain is not adding anything.' },
@@ -47,7 +48,16 @@ export const LANES = {
 // How each lane gets out. Every lane uses the exit settings except Runner, which tests longer holds on Main's coins.
 //   trailFrom   once the peak is this far up, the stop follows the peak even before the first part-sale
 const RUNNER = { tp1Pct: 100, tp1SellPct: 25, trailPct: 35, trailFrom: 50, timeStopMin: 24 * 60, maxHoldHours: 14 * 24, maxOpen: 20 };
-export const exitRules = (laneId, s) => laneId === 'runner' ? { ...s, ...RUNNER } : s;
+export const exitRules = (laneId, s) => laneId === 'runner' ? { ...s, ...RUNNER } : laneId === 'revival' ? { ...s, ...RUNNER, maxOpen: 10 } : s;
+// Old coins (past maxAgeHours) belong to Revival alone. Their decisions carry "old":true and are kept out of the
+// Random control and of what the Brain learns, so Main's results stay comparable.
+export const OLD_MAX_DAYS = 60;
+export const NOT_OLD = `COALESCE(features,'') NOT LIKE '%"old":true%'`, IS_OLD = `features LIKE '%"old":true%'`;
+// d: the Scanner's snapshot of a coin. Quiet coins that suddenly trade again show it in the last hour.
+export function wakingUp(d) {
+  const v = d.vol || {}, tx = (d.tx && d.tx.h1) || {}, trades = (tx.buys || 0) + (tx.sells || 0), pc = d.pc || {};
+  return (d.liq || 0) >= 25e3 && (v.h1 || 0) >= 5e3 && v.h24 > 0 && v.h1 / (v.h24 / 24) >= 3 && (+pc.h1 || 0) >= 8 && (+pc.m5 || 0) > -5 && trades >= 30 && tx.buys / trades >= 0.55;
+}
 export const CHAINS = { solana: { gecko: 'solana', label: 'Solana' }, bsc: { gecko: 'bsc', label: 'BNB Chain', hp: 56 }, base: { gecko: 'base', label: 'Base', hp: 8453 }, robinhood: { gecko: 'robinhood', label: 'Robinhood Chain' } };
 // The settings that change how it trades; a change gives a new strategy version so results stay comparable.
 const STRATEGY = ['adaptiveSizing', 'feePct', 'slipPct', 'positionPct', 'maxPositionUsd', 'maxOpen', 'minLiquidity', 'minMcap', 'maxMcap', 'minAgeMin', 'maxAgeHours', 'maxRunPct',
@@ -72,6 +82,7 @@ export function openDesk(dataDir) {
       opened_at INTEGER, entry_price REAL, entry_mcap REAL, entry_liq REAL, size_usd REAL, qty REAL, remaining REAL, cost_usd REAL,
       peak_price REAL, stop_price REAL, tp1_done INTEGER DEFAULT 0, last_price REAL, last_mcap REAL, last_liq REAL, last_seen INTEGER,
       status TEXT DEFAULT 'open', closed_at INTEGER, exit_reason TEXT, proceeds_usd REAL DEFAULT 0, pnl_usd REAL, decision_id INTEGER, version TEXT, setup TEXT, score REAL);
+    CREATE TABLE IF NOT EXISTS known (key TEXT PRIMARY KEY, chain TEXT, token TEXT, seen INTEGER, created INTEGER, checked INTEGER DEFAULT 0);
     CREATE INDEX IF NOT EXISTS p_sizing ON positions (lane, version, status, closed_at);
     CREATE INDEX IF NOT EXISTS p_status ON positions (status, lane);
     CREATE TABLE IF NOT EXISTS fills (id INTEGER PRIMARY KEY AUTOINCREMENT, position_id INTEGER, at INTEGER, side TEXT, quote_price REAL, fill_price REAL,

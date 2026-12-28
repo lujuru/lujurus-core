@@ -14,7 +14,7 @@ export function startExecutor() {
   setInterval(round, ROUND).unref();
 }
 
-async function round() {
+export async function round() {
   if (busy) return;
   // Sells always run, even when the desk is stopped, so a stop never leaves an exit unfilled.
   const stopped = me.paused || !running();
