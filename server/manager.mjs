@@ -10,6 +10,7 @@
 // A missing price never triggers a sell (an outage is not a crash); only after 6 hours without data does it close
 // at the last known price. Also saves each lane's equity every 5 minutes for the charts.
 import { bot } from './bots.mjs';
+import { holdPoints } from './study.mjs';
 import { health, smooth, mood, fromTrades, STRONG, EVERY } from './hold.mjs';
 import { db, settings, pairs, matchesPool, kv, lane, LANES, exitRules } from './desk.mjs';
 
@@ -49,7 +50,7 @@ export function decide(p, price, liq, r, now, paused = false) {
 // Looks at what is behind the coin and remembers the verdict with the position.
 export function judge(p, d, now = Date.now()) {
   let f = {}; try { f = JSON.parse((p.decision_id && db.prepare('SELECT features FROM decisions WHERE id = ?').get(p.decision_id)?.features) || '{}'); } catch { /* unknown */ }
-  const h = health(d, p, f, fromTrades(f, kv.get('trade-lessons', null)) / 8);
+  const h = health(d, p, f, Math.max(-1.5, Math.min(1.5, fromTrades(f, kv.get('trade-lessons', null)) / 8 + holdPoints(f, p.name, p.symbol) / 10)));
   if (!h) return;
   p.health = smooth(p.health, h.points); p.mood = mood(p.health, p.mood); p.health_at = now;
   p.health_why = (p.mood === 'weak' ? h.bad : p.mood === 'strong' ? h.good : [...h.bad.slice(0, 2), ...h.good.slice(0, 1)]).slice(0, 3).join(', ');

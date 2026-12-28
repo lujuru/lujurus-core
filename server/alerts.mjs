@@ -5,6 +5,7 @@ import { bot, cards } from './bots.mjs';
 import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart, exitRules } from './desk.mjs';
 import { tradeCard, dailyCard, signalCard, sheet, money, signed } from './cards.mjs';
 import { startAftermath } from './aftermath.mjs';
+import { startStudy } from './study.mjs';
 import { buyingMessage } from './buying.mjs';
 import { reasonText } from './executor.mjs';
 import { coinLogo } from './lookup.mjs';
@@ -45,7 +46,7 @@ async function send(msg, png, filename, to = alertSettings().channelId) {
   // png: one picture, or a list for a report that needs several.
   const files = [png || []].flat(), name = k => k ? `${k + 1}-${filename}` : filename;
   const embeds = files.length ? files.map((_, k) => ({ ...(k ? { color: msg.embed?.color } : msg.embed), image: { url: 'attachment://' + name(k) } })) : [msg.embed || {}];
-  fd.append('payload_json', JSON.stringify({ content: msg.content || '', embeds, components: msg.components || [], allowed_mentions: { parse: [], users: msg.ping ? [msg.ping] : [] }, attachments: files.map((_, k) => ({ id: k, filename: name(k), description: k ? undefined : msg.alt?.slice(0, 1000) })) }));
+  fd.append('payload_json', JSON.stringify({ content: msg.content || '', embeds, components: msg.components || [], allowed_mentions: { parse: [], users: msg.ping ? [msg.ping] : [] }, attachments: files.map((_, k) => ({ id: k, filename: name(k), description: (msg.alts?.[k] ?? (k ? undefined : msg.alt))?.slice(0, 1000) })) }));
   files.forEach((f, k) => fd.append(`files[${k}]`, new Blob([f], { type: 'image/png' }), name(k)));
   const r = await fetch(`${API}/channels/${to}/messages`, { method: 'POST', headers: { Authorization: 'Bot ' + token, 'User-Agent': 'DiscordBot (paper-desk, 1.0)' }, body: fd, signal: AbortSignal.timeout(15000) });
   if (r.status === 429) { const j = await r.json().catch(() => ({})); const e = new Error('Discord asked to wait'); e.wait = (j.retry_after || 5) * 1000; throw e; }
@@ -227,6 +228,7 @@ export function startAlerts() {
   }
   // John asked on Dec 28 why it buys less. One report, sent once; /bots shows the same any time.
   if (token && !kv.get('buying-sent', false)) setTimeout(() => enqueue(Object.assign(async () => { const m = buyingMessage(); return { png: m.files, filename: 'buying.png', msg: { alt: m.alt, embed: { color: 0x075abe } } }; }, { sent: () => kv.set('buying-sent', true) })), 60e3).unref();
+  startStudy({ post: token ? (r, sent) => enqueue(Object.assign(async () => ({ png: r.files, filename: 'long-look.png', msg: { alts: r.alts, embed: { color: 0x075abe } } }), { sent })) : null });
   if (token) startAftermath({ post: (cards, sent) => enqueue(Object.assign(async () => ({ png: cards(), filename: 'after-the-sale.png', msg: { embed: { color: 0x075abe } } }), { sent })) });
   // Start from now: never flood the channel with old trades.
   // One card by itself after this update, so John can see alerts reach Discord without pressing anything.

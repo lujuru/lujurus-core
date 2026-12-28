@@ -17,6 +17,7 @@
 // A missing source is "unknown", never a fail; only measured problems reject.
 import { bot, post, read } from './bots.mjs';
 import { fromTrades } from './hold.mjs';
+import { holdPoints } from './study.mjs';
 import { db, get, settings, running, log, kv, version, buckets, CHAINS, num, usd, rpc, wakingUp, OLD_MAX_DAYS } from './desk.mjs';
 
 const ROUND = 30e3, PER_ROUND = 8;
@@ -339,13 +340,16 @@ async function think(row, s, brain) {
   // 6 Memory
   const base = Math.max(0, Math.min(100, Math.round(score)));
   let adj = 0; const notes = [];
-  if (s.learning && brain && brain.ready) {
+  // What it learned on one chain says little about another: a chain needs 100 finished outcomes of its own first.
+  const seen = brain?.table?.find(x => x.key === 'chain' && x.value === row.chain)?.n || 0;
+  if (s.learning && brain && brain.ready && seen >= 100) {
     const b = buckets(f);
     for (const [k, v] of Object.entries(b)) { const w = brain.weights[k] && brain.weights[k][v]; if (w && Math.abs(w) >= 0.5) { adj += w; notes.push(`${v} ${k === 'setup' ? 'setups' : ''} ${w > 0 ? '+' : ''}${w.toFixed(1)}`.replace(/\s+/g, ' ')); } }
     const own = fromTrades(f, kv.get('trade-lessons', null)); if (Math.abs(own) >= 0.5) { adj += own; notes.unshift(`its own past trades ${own > 0 ? '+' : ''}${own.toFixed(1)}`); }
+    const hold = holdPoints(f, row.name, row.symbol); if (Math.abs(hold) >= 0.5) { adj += hold; notes.unshift(`coins like this ${hold > 0 ? 'held up' : 'faded'} over days ${hold > 0 ? '+' : ''}${hold.toFixed(1)}`); }
     adj = Math.max(-20, Math.min(20, adj));
     step('Memory', adj > 0 ? 'ok' : adj < 0 ? 'warn' : 'ok', notes.length ? `From ${brain.samples} past outcomes: ${notes.slice(0, 5).join(', ')}. Net ${adj > 0 ? '+' : ''}${adj.toFixed(1)} points.` : `Nothing learned applies to this coin yet (${brain.samples} outcomes so far).`);
-  } else step('Memory', 'ok', s.learning ? `Still learning: ${brain ? brain.samples : 0} finished outcomes, needs ${brain ? brain.need : 40} before it adjusts scores.` : 'Learning is off in settings.');
+  } else step('Memory', 'ok', s.learning ? brain?.ready ? `Only ${seen} finished outcomes on this chain; it needs 100 before past coins change the score.` : `Still learning: ${brain ? brain.samples : 0} finished outcomes, needs ${brain ? brain.need : 40} before it adjusts scores.` : 'Learning is off in settings.');
   const total = Math.max(0, Math.min(100, Math.round(base + adj)));
 
   // 7 Decision
