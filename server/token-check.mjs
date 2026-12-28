@@ -115,7 +115,9 @@ export function grade(r){
  if(rug==='Fail')score=Math.min(score,2);
  score=Math.max(1,Math.min(10,Math.round(score*10)/10));
  const label=rug==='Fail'?'Likely rug or trap':score>=8?'Strong for a memecoin':score>=6.5?'Decent':score>=4.5?'Risky':'High risk';
- return {score,label,rug,rugReasons:[...new Set(rugReasons.length?rugReasons:caution)],parts}
+ // GoPlus and RugCheck feed the score. When one does not answer the score drops, so say it is not final.
+ const missing=['GoPlus','RugCheck'].filter(k=>r.answered?.[k]===false);
+ return {missing,score,label,rug,rugReasons:[...new Set(rugReasons.length?rugReasons:caution)],parts}
 }
 
 const explorers={ethereum:'etherscan.io',bsc:'bscscan.com',base:'basescan.org',solana:'solscan.io',robinhood:'www.robinscan.com',arbitrum:'arbiscan.io',polygon:'polygonscan.com'};

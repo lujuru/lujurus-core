@@ -67,3 +67,28 @@ test('works through closed trades once, one line per coin, and only recommends r
   for (let i = 0; i < 40; i++) { const id = add('X' + i, 'main', 'TIME_STOP'); db.prepare('UPDATE positions SET opened_at = ? WHERE id = ?').run(buy.opened_at + i * 60e3, id); db.prepare('INSERT INTO after_sale (position_id,sold,high,checked,plans) VALUES (?,1,1.1,?,?)').run(id, now, JSON.stringify({ now: 1, wide: i < 20 ? 9 : -1, patient: 0, runner: 2 })); }
   f = a.findings(); assert.equal(f.better.id, 'runner', 'the wider stop won on average but lost in the newer half');
 });
+
+test('a score with a source missing says so, is tried again, and HQ gets the same check', async () => {
+  const { inspectFor, look, researchCards } = await import('../lookup.mjs');
+  const T = '7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs'; let down = 1, asked = 0;
+  globalThis.fetch = async u => { u = String(u);
+    if (u.includes('cdn.dex')) return new Response(new Card(20, 20).png());
+    if (u.includes('dexscreener')) return Response.json({ pairs: [pair('solana', T)] });
+    if (u.includes('goplus')) { asked++; if (asked <= down) throw new Error('busy'); return Response.json({ code: 1, result: { [T]: { mintable: { status: '0' }, freezable: { status: '0' }, non_transferable: '0', balance_mutable_authority: { status: '0' }, holders: [] } } }); }
+    if (u.includes('rugcheck')) return Response.json({ mint: T, risks: [], markets: [], topHolders: [] });
+    return new Response('', { status: 503 }); };
+  const a = await inspectFor(T, ''); assert.deepEqual(a.grade.missing, []); assert.equal(asked, 2, 'the second try filled it in');
+  assert.equal(a.logo, undefined); assert.equal((await look(T)).grade.score, a.grade.score); assert.equal(asked, 2, 'Discord reuses the same check'); JSON.stringify(a);
+  const later = Date.now() + 6 * 60e3; down = 99; const low = await look(T, 'auto', later); assert.deepEqual(low.grade.missing, ['GoPlus']); assert.ok(low.grade.score < a.grade.score);
+  assert.ok(researchCards(low)[0].length); down = 0; assert.deepEqual((await look(T, 'auto', later + 60e3)).grade.missing, [], 'an incomplete check is kept under a minute');
+});
+test('the buying report counts each coin once, at the check where it got furthest', async () => {
+  const { buying, buyingMessage, gate } = await import('../buying.mjs'); db.exec('DELETE FROM decisions');
+  const add = (token, at, score, base, step, text, o = {}) => db.prepare("INSERT INTO decisions (at, chain, token, symbol, verdict, score, base_score, steps, lanes, taken) VALUES (?,'solana',?,?,?,?,?,?,?,?)").run(at, token, token, o.v || 'WATCH', score, base, JSON.stringify([{ name: step, state: o.state || 'wait', text }]), o.lanes ? JSON.stringify(o.lanes) : null, o.taken || 0);
+  add('A', now - H, 0, 0, 'Chart', 'No candles yet'); add('A', now - H / 2, 40, 45, 'Decision', 'REJECT'); add('B', now - H, 55, 70, 'Decision', 'WATCH');
+  add('C', now - H, 70, 70, 'Decision', 'BUY', { v: 'BUY', lanes: { main: 'refused: 5 open and 0 pending (max 5)' } }); add('D', now - H, 70, 70, 'Decision', 'BUY', { v: 'BUY', taken: 1 });
+  for (let d = 2; d < 9; d++) for (let k = 0; k < 10; k++) add('W' + k, now - d * 864e5 + H, 0, 0, 'Basics', 'x', { state: 'fail' });
+  const b = buying(now); assert.equal(b.checked, 4); assert.equal(Math.round(b.usualChecked), 10);
+  assert.deepEqual(Object.fromEntries(b.reasons), { 'Score too low': 1, 'Score lowered by the Brain': 1, 'Wanted, but a limit said no': 1 }); assert.deepEqual(b.lost, [['full (max 5)', 1]]);
+  const m = buyingMessage(now); assert.ok(m.files[0].length > 5000); assert.match(m.alt, /4 coins checked/);
+});

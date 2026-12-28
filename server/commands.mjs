@@ -11,7 +11,8 @@ import crypto from 'node:crypto';
 import { db, kv, settings, LANES, exitRules, pairs, CHAINS, OLD_MAX_DAYS, etStamp } from './desk.mjs';
 import { positionCard, coinLabel, sheet, colors as C, sinceText, signed, pct, short, money } from './cards.mjs';
 import { positionOut, DESK_BOTS } from './bridge.mjs';
-import { cards } from './bots.mjs';
+import { bot, cards } from './bots.mjs';
+import { buying, buyingBlocks, buyingText } from './buying.mjs';
 import { alertSettings, notify, copyButton } from './alerts.mjs';
 import { look, researchCards, researchLinks, netName, NETWORKS, PAGES } from './lookup.mjs';
 import { normalize } from './token-check.mjs';
@@ -31,7 +32,7 @@ export const COMMANDS = [
     { type: 3, name: 'network', description: 'Leave empty to detect it', required: false, choices: NETWORKS.map(([value, name]) => ({ name, value })) }] },
 ];
 const PRIVATE = 64;   // only the person who asked sees the answer: refusals, and the address to copy
-let publicKey = null;
+let publicKey = null, me = null;
 
 /* ---------- what the messages say ----------
    Every answer is { files: pictures, alt: the same in a few words, color, components }. */
@@ -109,11 +110,12 @@ export async function botsMessage(id = null, now = Date.now()) {
   if (!list.length) return say('The bots are still starting', 'Try again in a minute.');
   const one = list.find(b => b.id === id), bad = list.filter(b => !b.paused && state(b, now)[0] !== 'Running').length;
   const title = one ? one.name : bad ? `${bad} of ${list.length} bots need a look` : `All ${list.length} trade bots are ${list.some(b => b.paused) ? 'running or paused' : 'running'}`;
+  const desk = one ? null : buying(now);
   const files = one ? sheet({ kicker: 'Trade bots', title, side: state(one, now)[0], sideColor: state(one, now)[1], sub: safe(one.does, 300), at: now, blocks: [
     { head: 'Doing now' }, { text: safe(one.task, 300) || '--' }, { cols: 3, facts: [['Last sign of life', ago(one.lastBeat)], ['Rounds, 24 h', String(one.runs24h ?? '--')], ['Errors, 24 h', String(one.errors24h ?? '--')]] },
     one.lastError && { head: 'Last error' }, one.lastError && { text: `${safe(one.lastError.message, 300)} (${ago(one.lastError.at)})`, font: 'sans16' }] })
-    : sheet({ kicker: 'Trade bots', title, at: now, blocks: [{ rows: list.map(b => [b.name, state(b, now)[0], state(b, now)[1], safe(b.task, 160) || '--', state(b, now)[1]]) }] });
-  return { files, color: bad ? RED : GREEN, alt: `${title}. ${(one ? [one] : list).map(b => `${b.name}: ${state(b, now)[0]}, ${safe(b.task, 80)}${one?.lastError ? '. Last error: ' + safe(one.lastError.message, 200) : ''}`).join('; ')}`, components: [
+    : sheet({ kicker: 'Trade bots', title, at: now, blocks: [{ rows: list.map(b => [b.name, state(b, now)[0], state(b, now)[1], safe(b.task, 160) || '--', state(b, now)[1]]) }, ...buyingBlocks(desk)] });
+  return { files, color: bad ? RED : GREEN, alt: `${title}. ${(one ? [one] : list).map(b => `${b.name}: ${state(b, now)[0]}, ${safe(b.task, 80)}${one?.lastError ? '. Last error: ' + safe(one.lastError.message, 200) : ''}`).join('; ')}${desk ? '. ' + buyingText(desk) : ''}`, components: [
     row({ type: 3, custom_id: 'bot-pick', placeholder: 'Look at one bot', options: [{ label: 'All bots', value: 'all', default: !one }, ...list.map(b => ({ label: b.name, value: b.id, description: state(b, now)[0], default: b.id === id }))] }), row(button('Refresh', 'bot:' + (one ? id : 'all')))] };
 }
 
@@ -233,6 +235,7 @@ async function finish(i) {
     if (now.type === 5) await fill(i, { content: 'The trade bot could not load that. Try again in a minute.' }, 1).catch(() => {});
   }
   forget(i);
+  if (problem) me?.fail(problem, 'A command had trouble'); else me?.done('Answered ' + (i.data?.name ? '/' + i.data.name : 'a button'));
   if (problem) { console.error('command failed:', problem.message); notify('A command had trouble', clip(problem.message, 500)); }
 }
 export const finishPending = () => Promise.all(pending().map(x => finish(x.i)));
@@ -279,14 +282,17 @@ export async function register({ token, alertId, url, request, onKey = k => { pu
 export function startCommands() {
   const token = process.env.DISCORD_TOKEN;
   if (!token) return;
-  let told = null;
+  // The Discord bot on HQ's Bots page. Alerts watches it like the others, so John hears when it stops.
+  me = bot('commands', { name: 'Discord bot', does: 'Answers the commands in your Discord server: /research, /positions, /bots, /coin and /sold.' });
+  let told = null, ready = false;
+  me.beat('Checking its commands with Discord'); setInterval(() => ready && me.beat(), 60e3).unref();
   const go = async () => {
     try {
       const host = process.env.PUBLIC_HOST || fs.readFileSync('/srv/lujurus/hostname', 'utf8').trim();
       await register({ token, alertId: alertSettings().channelId, url: `https://${host}${PATH}` });
-      console.log('commands ready');
+      ready = true; me.done('Ready for commands'); console.log('commands ready');
     } catch (e) {
-      console.error('commands', e.message);
+      console.error('commands', e.message); me.fail(e, 'Could not set up the commands; trying again');
       if (!e.transient && e.name !== 'TimeoutError' && e.name !== 'TypeError' && told !== e.message) { told = e.message; notify('Commands are not set up yet', `${e.message}\nIt tries again every 10 minutes.`); }
       setTimeout(go, told === e.message ? 10 * 60e3 : 60e3).unref();
     }

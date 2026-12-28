@@ -7,7 +7,7 @@ import { readPicture } from './pictures.mjs';
 export const NETWORKS = [['auto', 'Auto-detect'], ['solana', 'Solana'], ['robinhood', 'Robinhood'], ['bsc', 'BNB Chain'], ['base', 'Base'], ['ethereum', 'Ethereum'], ['arbitrum', 'Arbitrum'], ['polygon', 'Polygon']];
 const netName = id => NETWORKS.find(n => n[0] === id)?.[1] || id;
 export const PAGES = [['report', 'Report'], ['risk', 'Risk'], ['holders', 'Holders'], ['volume', '30 days'], ['score', 'Score']];
-const KEEP = 5 * 60e3, PER_MINUTE = 6;   // the free sources are shared with the trade bot
+const KEEP = 5 * 60e3, KEEP_PARTIAL = 45e3, PER_MINUTE = 6;   // the free sources are shared with the trade bot
 const saved = new Map(); let looked = [];
 
 async function logo(url) {
@@ -20,15 +20,22 @@ async function logo(url) {
   } catch { return null; }
 }
 // One look per coin every 5 minutes, so switching pages is instant.
-export async function look(address, network = 'auto', now = Date.now()) {
+// HQ's Token research page asks here too (GET /api/inspect), so both always show the same score.
+const life = r => r.grade?.missing?.length ? KEEP_PARTIAL : KEEP;
+export async function look(address, network = 'auto', now = Date.now(), limit = PER_MINUTE) {
   address = String(address || '').trim(); network = network === 'auto' ? '' : network;
   const key = network + '|' + address, hit = saved.get(key);
-  if (hit && now - hit.at < KEEP) return hit.r;
+  if (hit && now - hit.at < life(hit.r)) return hit.r;
   looked = looked.filter(t => now - t < 60e3);
-  if (looked.length >= PER_MINUTE) return { error: 'A lot of coins were just looked up. Try again in a minute.' };
+  if (looked.length >= limit) return { error: 'A lot of coins were just looked up. Try again in a minute.' };
   looked.push(now);
   const r = await inspect(address, network).catch(() => ({ error: 'Market data unavailable. Try again shortly.' }));
   if (r.error || r.nets) return r;
+  if (r.grade.missing?.length && Date.now() - now < 5000) {   // one more try before showing a score that is too low
+    await new Promise(f => setTimeout(f, 1200));
+    const again = await inspect(r.addr, r.chain).catch(() => null);
+    if (again?.grade && again.grade.missing.length < r.grade.missing.length) Object.assign(r, again, again.answered.GeckoTerminal ? {} : { days: r.days, answered: { ...again.answered, GeckoTerminal: r.answered.GeckoTerminal } });
+  }
   r.logo = r.image ? await logo(r.image) : null;
   for (const [k, x] of saved) if (now - x.at > KEEP) saved.delete(k);
   while (saved.size > 40) saved.delete(saved.keys().next().value);
@@ -64,6 +71,7 @@ export function researchCards(r, page = 'report') {
   const age = r.launched ? Math.floor((Date.now() - r.launched) / 864e5) : null;
   return sheet({ ...top, foot, blocks: [
     { report: { logo: r.logo, score: g.score, name: r.name, label: g.label, rug: g.rug } },
+    g.missing?.length && { text: `Not final: ${g.missing.join(' and ')} did not answer, so this score is lower than a full check would give. Ask again in a minute.`, font: 'sans16' },
     g.rugReasons.length ? { list: g.rugReasons.slice(0, 5) } : { text: 'No rug signals in the checks that could be read.' },
     { facts: [['Price', px(r.px)], ['Launched', r.launched ? new Date(r.launched).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) + (age < 1 ? ' · today' : ` · ${age}d ago`) : 'Unknown'],
       ['Market cap', r.cap ? usd(r.cap) : 'Unknown'], ['Liquidity', usd(r.liq)], ['Liquidity locked', r.lpLocked == null ? 'Unknown' : Math.round(r.lpLocked) + '%'], ['Holders', a.holderCount ? a.holderCount.toLocaleString('en-US') : 'Unknown'],
@@ -73,3 +81,6 @@ export function researchCards(r, page = 'report') {
 const SOCIAL = x => !/telegram|t\.me\//i.test(x.label + ' ' + x.url);
 export const researchLinks = r => [['DEX Screener', r.sources['DEX Screener']], ...(r.links || []).filter(SOCIAL).map(x => [x.label[0].toUpperCase() + x.label.slice(1), x.url]), ...(r.assessment?.actorUrl ? [['Creator', r.assessment.actorUrl]] : [])].filter(x => x[1].length <= 512).slice(0, 4);
 export { netName };
+
+// The same check for HQ's page. The picture data stays here; HQ loads the coin picture itself.
+export async function inspectFor(address, network) { const { logo, ...r } = await look(address, network || 'auto', Date.now(), 20); return r; }

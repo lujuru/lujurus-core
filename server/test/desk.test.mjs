@@ -121,23 +121,28 @@ test('the wins channel gets closed trades with a profit, and nothing else', asyn
   assert.equal(card.to, '555'); assert.equal(card.msg.embed.color, 0x027756); assert.ok(card.png.length > 1000);
   for (const pnl of [-5, 0, 0.001, null]) assert.equal(winJob(add(pnl), Date.now()), null);
 });
-test('a buy pings John only on evidence and $10 or more, once per coin', async () => {
+test('every buy the bot chose is a call in the wins channel, once per coin, with an honest record', async () => {
   const { buyPing, winPing } = await import('../alerts.mjs');
   const now = Date.now();
   const past = (setup, wins, losses, tag) => { for (let i = 0; i < wins + losses; i++) db.prepare("INSERT INTO decisions (at, chain, token, setup, score, label, done, price, verdict, features, version) VALUES (?,'solana',?,?,78,?,1,1,'BUY','{\"safety\":\"clean\",\"chart\":true}','v')").run(now - 864e5 - i, tag + i, setup, i < wins ? 1 : 0); };
   past('t-good', 15, 10, 'g'); past('t-bad', 5, 20, 'b'); past('t-few', 10, 0, 'f');
   for (let i = 0; i < 30; i++) past('t-repeat', 1, 0, 'same');                 // one coin judged 30 times is one result
   const add = (lane, token, setup = 't-good', cost = 40, sym = 'PSY') => +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, cost_usd, status, setup, score) VALUES (?,'solana',?,?,?,1,?,'open',?,78)").run(lane, token, sym, now, cost, setup).lastInsertRowid;
-  const a = add('main', 'P1');
-  assert.deepEqual(buyPing(a, now, '77'), { ping: '77', content: '<@77> Just bought PSY. I think it can go up: 15 of 25 similar coins gained 35% before losing 15%, which makes money on average after costs. At +35% this one is worth about +$12.80. Paper trade.' });
-  assert.equal(buyPing(add('early', 'P1'), now, '77'), null, 'second lane, same coin');
-  for (const setup of ['t-bad', 't-few', 't-repeat', 'none']) assert.equal(buyPing(add('main', 'S' + setup, setup), now, '77'), null, setup);
-  assert.equal(buyPing(add('main', 'P5', 't-good', 20), now, '77'), null, 'target under $10');
-  assert.equal(buyPing(add('random', 'P2'), now, '77'), null);
-  assert.ok(buyPing(add('main', 'P2'), now, '77'), 'a Random buy does not hide a real one');
+  const a = add('main', 'P1'), text = id => buyPing(id, now, '77')?.content;
+  assert.deepEqual(buyPing(a, now, '77'), { ping: '77', content: '<@77> Just bought PSY. 15 of 25 similar coins gained 35% before losing 15%, which makes money on average after costs. Paper trade.' });
+  assert.equal(text(add('early', 'P1')), undefined, 'second lane, same coin');
+  assert.match(text(add('main', 'S-bad', 't-bad')), /5 of 25 similar coins .* loses money on average/);
+  for (const setup of ['t-few', 't-repeat', 'none']) assert.match(text(add('main', 'S' + setup, setup)), /Too few similar coins/);
+  assert.ok(text(add('runner', 'P6')) && text(add('main', 'P5', 't-good', 20)), 'any lane that chose the coin, any size');
+  assert.equal(text(add('random', 'P2')), undefined);
+  assert.ok(text(add('main', 'P2')), 'a Random buy does not hide a real one');
   assert.equal(buyPing(a, now - 180e3, '77'), null);
   assert.equal(buyPing(a, now, null), null);
-  assert.ok(!buyPing(add('main', 'P3', 't-good', 40, '@everyone <@1>'), now, '77').content.slice(5).includes('@'));
+  assert.ok(!text(add('main', 'P3', 't-good', 40, '@everyone <@1>')).slice(5).includes('@'));
+  const { callJob } = await import('../alerts.mjs'); desk.kv.set('ping-user', '77');
+  db.prepare("INSERT INTO fills (position_id, at, side, fill_price, qty, usd, reason) VALUES (?,?,'buy',1,40,40,'x')").run(a, now);
+  const call = await callJob(a, now)(); assert.equal(call.to, '555'); assert.equal(call.msg.ping, '77'); assert.ok(call.png.length > 1000);
+  desk.kv.set('ping-user', null);
   const close = (id, pnl) => { db.prepare("UPDATE positions SET status = 'closed', closed_at = ?, pnl_usd = ? WHERE id = ?").run(now, pnl, id); return winPing(id, now, '77'); };
   assert.equal(close(a, 27.4).content, '<@77> PSY closed with +$27.40 profit. Paper trade.');
   assert.ok(close(a, 10)); assert.equal(close(a, 9.99), null); assert.equal(close(a, -30), null);

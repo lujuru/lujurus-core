@@ -11,7 +11,6 @@ const ROUND = 10e3, FRESH = 3 * 60e3;
 let me = null;
 
 export function startRisk() {
-  try { db.exec('ALTER TABLE decisions ADD COLUMN lanes TEXT'); } catch {}
   me = bot('risk', { name: 'Risk', does: 'Decides which lanes may take each signal and how much to put in: position limits, cooldowns, a daily loss stop and cash checks.' });
   setInterval(round, ROUND).unref();
 }

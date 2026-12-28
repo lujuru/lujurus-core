@@ -5,6 +5,7 @@ import { bot, cards } from './bots.mjs';
 import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart, REVIEWABLE, exitRules, NOT_OLD, IS_OLD } from './desk.mjs';
 import { tradeCard, dailyCard, signalCard, sheet } from './cards.mjs';
 import { startAftermath } from './aftermath.mjs';
+import { buyingMessage } from './buying.mjs';
 import { reasonText } from './executor.mjs';
 import { setUpChannels, channelId, ownerId } from './channels.mjs';
 
@@ -109,40 +110,44 @@ export function tradeJob(kind, posId, at = Date.now()) {
     return { msg: coinBits(p.chain, p.token, col), png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
   };
 }
-// Pings John. The rule is his (Dec 28): only on evidence, and only when at least $10 is in it.
-//   Buy    similar past coins (old ones for Revival, new ones otherwise; same setup, score within 10 points, one result per coin, last 30 days) made money on
-//          average after costs, and this buy is worth $10 or more at the take-profit level. Too few results means no ping.
+// Pings John. The rule is his (Dec 28, second version): a call in the wins channel the moment the bot buys, like a call-out.
+//   Buy    every coin a lane chose to buy, once per coin. The text says how similar past coins did (same setup, score within
+//          10 points, one result per coin, last 30 days), good or bad, so he can judge how much to trust it.
 //   Sale   the whole trade closed with a profit of $10 or more.
-// One buy ping per coin when several lanes buy it. None for the Random lane (a control group that buys without an
-// opinion), and none once the news is over 2 minutes old.
+// None for the Random lane (a control group that buys without an opinion), and none once the news is over 2 minutes old.
 export const PING_USD = 10, SIMILAR = 20;
 const coinName = p => String(p.symbol || '').replace(/[^\p{L}\p{N} $._-]/gu, '').slice(0, 30) || 'a coin';
 const pingable = (p, at, user) => p && user && p.lane !== 'random' && Date.now() - at <= 120e3;
 // Same measure as the Brain: the first target reached before the stop is a win, the stop first is a loss.
 export function evidence(p, s = settings()) {
-  if (!p.setup || p.setup === 'none' || p.score == null || p.lane === 'runner') return null;   // Runner repeats Main's buys
+  if (!p.setup || p.setup === 'none' || p.score == null) return null;
   const seen = new Map();
   for (const r of db.prepare(`SELECT chain, token, label FROM decisions WHERE done = 1 AND label IS NOT NULL AND ${REVIEWABLE} AND ${p.lane === 'revival' ? IS_OLD : NOT_OLD} AND setup = ? AND score BETWEEN ? AND ? AND at > ? AND at < ? ORDER BY at DESC`)
     .all(p.setup, p.score - 10, p.score + 10, p.opened_at - 30 * 864e5, p.opened_at)) if (!seen.has(r.chain + r.token)) seen.set(r.chain + r.token, r.label);
   const all = [...seen.values()], n = all.length, wins = all.filter(x => x === 1).length, losses = all.filter(x => x === 0).length, cost = 2 * s.feePct + 2 * s.slipPct;
-  return { n, wins, up: s.tp1Pct, down: s.stopLossPct, average: n ? (wins * s.tp1Pct - losses * s.stopLossPct) / n - cost : 0, target: p.cost_usd * (s.tp1Pct - cost) / 100 };
+  return { n, wins, up: s.tp1Pct, down: s.stopLossPct, average: n ? (wins * s.tp1Pct - losses * s.stopLossPct) / n - cost : 0 };
 }
-const worthIt = p => { const e = evidence(p); return e && e.n >= SIMILAR && e.average > 0 && e.target >= PING_USD ? e : null; };
+const track = e => !e || e.n < SIMILAR ? 'Too few similar coins so far to say how these usually go.'
+  : `${e.wins} of ${e.n} similar coins gained ${e.up}% before losing ${e.down}%, which ${e.average > 0 ? 'makes' : 'loses'} money on average after costs.`;
 export function buyPing(posId, at, user = kv.get('ping-user', null)) {
   const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
   if (!pingable(p, at, user)) return null;
-  const e = worthIt(p);
-  if (!e || db.prepare("SELECT * FROM positions WHERE chain = ? AND token = ? AND lane != 'random' AND id < ? AND opened_at > ?").all(p.chain, p.token, p.id, p.opened_at - 30 * 60e3).some(worthIt)) return null;
-  return { ping: user, content: `<@${user}> Just bought ${coinName(p)}. I think it can go up: ${e.wins} of ${e.n} similar coins gained ${e.up}% before losing ${e.down}%, which makes money on average after costs. At +${e.up}% this one is worth about +${usd(e.target)}. Paper trade.` };
+  if (db.prepare("SELECT 1 FROM positions WHERE chain = ? AND token = ? AND lane != 'random' AND id < ? AND opened_at > ?").get(p.chain, p.token, p.id, p.opened_at - 30 * 60e3)) return null;
+  return { ping: user, content: `<@${user}> Just bought ${coinName(p)}${p.entry_mcap ? ` at $${short(p.entry_mcap)} market cap` : ''}. ${track(evidence(p))} Paper trade.` };
 }
 export function winPing(posId, at, user = kv.get('ping-user', null)) {
   const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
   return pingable(p, at, user) && p.pnl_usd >= PING_USD ? { ping: user, content: `<@${user}> ${coinName(p)} closed with +${usd(p.pnl_usd)} profit. Paper trade.` } : null;
 }
+// The call goes to the wins channel. Until that channel exists, the ping goes with the card in the main one.
 const buyJob = (posId, at) => async () => {
   const card = await tradeJob('buy', posId, at)();
-  return { ...card, msg: { ...card.msg, ...buyPing(posId, at) } };
+  return channelId(kv, 'wins') ? card : { ...card, msg: { ...card.msg, ...buyPing(posId, at) } };
 };
+export function callJob(posId, at) {
+  const to = channelId(kv, 'wins');
+  return to && buyPing(posId, at) ? async () => { const card = await tradeJob('buy', posId, at)(); return { ...card, to, msg: { ...card.msg, ...buyPing(posId, at) } }; } : null;
+}
 // The wins channel gets a second copy of the card when a whole trade closed with a profit, part-sales included.
 export function winJob(posId, at) {
   const to = channelId(kv, 'wins'), p = to && db.prepare('SELECT pnl_usd FROM positions WHERE id = ?').get(posId);
@@ -232,6 +237,8 @@ export function startAlerts() {
       .catch(e => { console.error('ping user', e.message); setTimeout(findOwner, 10 * 60e3).unref(); });
     if (!kv.get('ping-user', null)) setTimeout(findOwner, 5e3).unref();
   }
+  // John asked on Dec 28 why it buys less. One report, sent once; /bots shows the same any time.
+  if (token && !kv.get('buying-told', false)) setTimeout(() => { if (enqueue(async () => { const m = buyingMessage(); return { png: m.files, filename: 'buying.png', msg: { alt: m.alt, embed: { color: 0x075abe } } }; })) kv.set('buying-told', true); }, 60e3).unref();
   if (token) startAftermath({ post: cards => enqueue(async () => ({ png: cards(), filename: 'after-the-sale.png', msg: { embed: { color: 0x075abe } } })) });
   // Start from now: never flood the channel with old trades.
   // One card by itself after this update, so John can see alerts reach Discord without pressing anything.
@@ -245,9 +252,13 @@ export function startAlerts() {
     let last = kv.get('alert-last', 0);
     const rows = db.prepare("SELECT * FROM events WHERE id > ? AND kind IN ('buy','sell','partial','signal') ORDER BY id LIMIT 20").all(last);
     for (const e of rows) {
-      if (queue.length >= capacity - 1) break; // A win needs two places. Keep the cursor before unscheduled alerts.
+      if (queue.length >= capacity - 1) break; // A buy or a win needs two places. Keep the cursor before unscheduled alerts.
       last = e.id;
-      if (e.kind === 'buy' && a.buys && e.ref) enqueue(buyJob(+e.ref, e.at), true);
+      if (e.kind === 'buy' && a.buys && e.ref) {
+        enqueue(buyJob(+e.ref, e.at), true);
+        const call = callJob(+e.ref, e.at);
+        if (call) enqueue(call, true);   // ahead of the plain card: it is the one that pings
+      }
       else if (e.kind === 'sell' && e.ref) {
         if (a.sells) enqueue(tradeJob('sell', +e.ref, e.at));
         const win = winJob(+e.ref, e.at);

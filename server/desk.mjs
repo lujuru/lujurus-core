@@ -94,6 +94,7 @@ export function openDesk(dataDir) {
     CREATE INDEX IF NOT EXISTS o_status ON orders (status);
     CREATE INDEX IF NOT EXISTS o_position ON orders (position_id, side);
     CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, bot TEXT, kind TEXT, text TEXT, ref TEXT);`);
+  try { db.exec('ALTER TABLE decisions ADD COLUMN lanes TEXT'); } catch { /* already there */ }
   return db;
 }
 

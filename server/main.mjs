@@ -14,6 +14,7 @@ import { startHub, external, cards, control, read } from './bots.mjs';
 import { startResearch, findings } from './research.mjs';
 import { startDesk, traderApi } from './bridge.mjs';
 import { startCommands, interactions } from './commands.mjs';
+import { inspectFor } from './lookup.mjs';
 
 const PORT = +process.env.PORT || 8080;
 const DATA = process.env.DATA_DIR || '/srv/lujurus/data';
@@ -134,6 +135,12 @@ http.createServer(async (req, res) => {
     if (url.pathname === '/api/status') { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); return res.end(JSON.stringify(status())); }
     if (url.pathname === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end(page(status())); }
     if (url.pathname === '/discord/interactions') return await interactions(req, res);   // checks Discord's own signature
+    if (url.pathname === '/api/inspect') {   // HQ's Token research page
+      if (!keyOk(req.headers['x-core-key'])) { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end('{"error":"Forbidden"}'); }
+      const r = await inspectFor(url.searchParams.get('address') || '', url.searchParams.get('network') || '');
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify(r));
+    }
     if (url.pathname === '/api/holdings') {
       if (!keyOk(req.headers['x-core-key'])) { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end('{"error":"Forbidden"}'); }
       const h = await holdings(req.headers['x-tracked-robinhood']);
