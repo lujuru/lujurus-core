@@ -110,3 +110,14 @@ test('a bot that goes quiet gets one red Discord notice, then a green one when i
     assert.deepEqual(sent.filter(t => /Quiet test/.test(t)), ['🔴 Quiet test stopped', '🟢 Quiet test is running again']);
   } finally { globalThis.fetch = real; delete process.env.DISCORD_TOKEN; }
 });
+test('the wins channel gets closed trades with a profit, and nothing else', async () => {
+  const { winJob } = await import('../alerts.mjs');
+  const add = pnl => { const at = Date.now(); const id = +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, size_usd, qty, remaining, cost_usd, status, closed_at, proceeds_usd, pnl_usd) VALUES ('main','solana','W1','WIN',?,1,40,40,0,40,'closed',?,?,?)").run(at - 6e4, at, 40 + (pnl || 0), pnl).lastInsertRowid;
+    db.prepare("INSERT INTO fills (position_id, at, side, fill_price, qty, usd, reason) VALUES (?,?,'sell',1,40,40,'TP')").run(id, at); return id; };
+  const win = add(12);
+  assert.equal(winJob(win, Date.now()), null, 'nothing before the channel exists');
+  desk.kv.set('channel-jobs', { x: { done: 1, channels: { wins: '555' } } });
+  const card = await winJob(win, Date.now())();
+  assert.equal(card.to, '555'); assert.equal(card.msg.embed.color, 0x027756); assert.ok(card.png.length > 1000);
+  for (const pnl of [-5, 0, 0.001, null]) assert.equal(winJob(add(pnl), Date.now()), null);
+});

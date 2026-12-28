@@ -5,6 +5,7 @@ import { bot, cards } from './bots.mjs';
 import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart } from './desk.mjs';
 import { tradeCard, dailyCard, signalCard } from './cards.mjs';
 import { reasonText } from './executor.mjs';
+import { setUpChannels, channelId } from './channels.mjs';
 
 const API = 'https://discord.com/api/v10';
 export const ALERT_DEFAULTS = { on: true, channelId: '1583180536955015351', buys: true, sells: true, partials: true, signals: false, daily: true, dailyHour: 20, health: true };
@@ -34,13 +35,12 @@ function coinBits(chain, token, symbol, color) {
   if (chain === 'solana' && /pump$/i.test(token)) btn.push({ type: 2, style: 5, label: 'pump.fun', emoji: { name: '💊' }, url: `https://pump.fun/coin/${token}` });
   return { embed: { title: `▸ ${symbol} · open chart`, url: chart, description: '```\n' + token + '\n```', color }, components: [{ type: 1, components: btn }] };
 }
-async function send(msg, png, filename) {
-  const a = alertSettings();
+async function send(msg, png, filename, to = alertSettings().channelId) {
   if (!token) throw new Error('DISCORD_TOKEN is not set on the server');
   const fd = new FormData();
   fd.append('payload_json', JSON.stringify({ embeds: [{ ...(msg.embed || {}), ...(png ? { image: { url: 'attachment://' + filename } } : {}) }], components: msg.components || [], allowed_mentions: { parse: [] }, attachments: png ? [{ id: 0, filename }] : [] }));
   if (png) fd.append('files[0]', new Blob([png], { type: 'image/png' }), filename);
-  const r = await fetch(`${API}/channels/${a.channelId}/messages`, { method: 'POST', headers: { Authorization: 'Bot ' + token, 'User-Agent': 'DiscordBot (paper-desk, 1.0)' }, body: fd, signal: AbortSignal.timeout(15000) });
+  const r = await fetch(`${API}/channels/${to}/messages`, { method: 'POST', headers: { Authorization: 'Bot ' + token, 'User-Agent': 'DiscordBot (paper-desk, 1.0)' }, body: fd, signal: AbortSignal.timeout(15000) });
   if (r.status === 429) { const j = await r.json().catch(() => ({})); const e = new Error('Discord asked to wait'); e.wait = (j.retry_after || 5) * 1000; throw e; }
   if (r.status >= 500) throw Object.assign(new Error('Discord temporarily unavailable'), { transient: true });
   if (!r.ok) {
@@ -66,7 +66,7 @@ async function pump() {
   try {
     while (queue.length) {
       const job = queue[0];
-      try { const { msg, png, filename } = await job(); await send(msg, png, filename); queue.shift(); me.done(`Sent ${filename}`); }
+      try { const { msg, png, filename, to } = await job(); await send(msg, png, filename, to); queue.shift(); me.done(`Sent ${filename}`); }
       catch (e) {
         if (e.wait || e.transient) {
           job.retries = (job.retries || 0) + 1;
@@ -103,6 +103,11 @@ export function tradeJob(kind, posId, at = Date.now()) {
     const col = side === 'buy' ? 0x075abe : side === 'partial' || pnl >= 0 ? 0x027756 : 0xbd3549;
     return { msg: coinBits(p.chain, p.token, p.symbol || 'coin', col), png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
   };
+}
+// The wins channel gets a second copy of the card when a whole trade closed with a profit, part-sales included.
+export function winJob(posId, at) {
+  const to = channelId(kv, 'wins'), p = to && db.prepare('SELECT pnl_usd FROM positions WHERE id = ?').get(posId);
+  return p && p.pnl_usd >= 0.005 ? async () => ({ ...await tradeJob('sell', posId, at)(), to }) : null;
 }
 function short(n) { n = +n || 0; return n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : n.toFixed(0); }
 
@@ -166,6 +171,14 @@ export function startAlerts() {
   me = bot('alerts', { name: 'Alerts', does: 'Posts paper-trade picture cards (coin, contract address, P&L) to your Discord channel.' });
   // Give every bot five minutes to report in after a restart before judging its health.
   setTimeout(() => { healthWatch().catch(e => console.error('health watch', e.message)); setInterval(() => healthWatch().catch(e => console.error('health watch', e.message)), 60e3).unref(); }, 5 * 60e3).unref();
+  // Categories and channels John asked for (channels.mjs).
+  if (token) {
+    const notice = (title, description) => enqueue(async () => ({ png: null, filename: 'channel-setup', msg: { embed: { color: 0xbd3549, title, description } } }));
+    const setUp = () => setUpChannels({ kv, token, alertId: alertSettings().channelId, notice })
+      .catch(e => { console.error('channel setup', e.message); return false; })
+      .then(done => { if (!done) setTimeout(setUp, 10 * 60e3).unref(); });
+    setTimeout(setUp, 20e3).unref();
+  }
   // Start from now: never flood the channel with old trades.
   // One card by itself after this update, so John can see alerts reach Discord without pressing anything.
   // It shows the real results so far. Sent once; a later restart does not repeat it.
@@ -177,10 +190,14 @@ export function startAlerts() {
     let last = kv.get('alert-last', 0);
     const rows = db.prepare("SELECT * FROM events WHERE id > ? AND kind IN ('buy','sell','partial','signal') ORDER BY id LIMIT 20").all(last);
     for (const e of rows) {
-      if (queue.length >= capacity) break; // Keep the cursor before unscheduled alerts.
+      if (queue.length >= capacity - 1) break; // A win needs two places. Keep the cursor before unscheduled alerts.
       last = e.id;
       if (e.kind === 'buy' && a.buys && e.ref) enqueue(tradeJob('buy', +e.ref, e.at));
-      else if (e.kind === 'sell' && a.sells && e.ref) enqueue(tradeJob('sell', +e.ref, e.at));
+      else if (e.kind === 'sell' && e.ref) {
+        if (a.sells) enqueue(tradeJob('sell', +e.ref, e.at));
+        const win = winJob(+e.ref, e.at);
+        if (win) enqueue(win);
+      }
       else if (e.kind === 'partial' && a.partials && e.ref) enqueue(tradeJob('partial', +e.ref, e.at));
       else if (e.kind === 'signal' && a.signals && e.ref) enqueue(signalJob(+e.ref));
     }
