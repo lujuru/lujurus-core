@@ -121,18 +121,13 @@ test('the wins channel gets closed trades with a profit, and nothing else', asyn
   assert.equal(card.to, '555'); assert.equal(card.msg.embed.color, 0x027756); assert.ok(card.png.length > 1000);
   for (const pnl of [-5, 0, 0.001, null]) assert.equal(winJob(add(pnl), Date.now()), null);
 });
-test('every buy the bot chose is a call in the wins channel, once per coin, with an honest record', async () => {
+test('every buy the bot chose is a call in the wins channel, once per coin, in one plain sentence', async () => {
   const { buyPing, winPing } = await import('../alerts.mjs');
   const now = Date.now();
-  const past = (setup, wins, losses, tag) => { for (let i = 0; i < wins + losses; i++) db.prepare("INSERT INTO decisions (at, chain, token, setup, score, label, done, price, verdict, features, version) VALUES (?,'solana',?,?,78,?,1,1,'BUY','{\"safety\":\"clean\",\"chart\":true}','v')").run(now - 864e5 - i, tag + i, setup, i < wins ? 1 : 0); };
-  past('t-good', 15, 10, 'g'); past('t-bad', 5, 20, 'b'); past('t-few', 10, 0, 'f');
-  for (let i = 0; i < 30; i++) past('t-repeat', 1, 0, 'same');                 // one coin judged 30 times is one result
   const add = (lane, token, setup = 't-good', cost = 40, sym = 'PSY') => +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, cost_usd, status, setup, score) VALUES (?,'solana',?,?,?,1,?,'open',?,78)").run(lane, token, sym, now, cost, setup).lastInsertRowid;
   const a = add('main', 'P1'), text = id => buyPing(id, now, '77')?.content;
-  assert.deepEqual(buyPing(a, now, '77'), { ping: '77', content: '<@77> Just bought PSY. 15 of 25 similar coins gained 35% before losing 15%, which makes money on average after costs. Paper trade.' });
+  assert.deepEqual(buyPing(a, now, '77'), { ping: '77', content: '<@77> I bought PSY.' });
   assert.equal(text(add('early', 'P1')), undefined, 'second lane, same coin');
-  assert.match(text(add('main', 'S-bad', 't-bad')), /5 of 25 similar coins .* loses money on average/);
-  for (const setup of ['t-few', 't-repeat', 'none']) assert.match(text(add('main', 'S' + setup, setup)), /Too few similar coins/);
   assert.ok(text(add('runner', 'P6')) && text(add('main', 'P5', 't-good', 20)), 'any lane that chose the coin, any size');
   assert.equal(text(add('random', 'P2')), undefined);
   assert.ok(text(add('main', 'P2')), 'a Random buy does not hide a real one');
@@ -144,7 +139,7 @@ test('every buy the bot chose is a call in the wins channel, once per coin, with
   const call = await callJob(a, now)(); assert.equal(call.to, '555'); assert.equal(call.msg.ping, '77'); assert.ok(call.png.length > 1000);
   desk.kv.set('ping-user', null);
   const close = (id, pnl) => { db.prepare("UPDATE positions SET status = 'closed', closed_at = ?, pnl_usd = ? WHERE id = ?").run(now, pnl, id); return winPing(id, now, '77'); };
-  assert.equal(close(a, 27.4).content, '<@77> PSY closed with +$27.40 profit. Paper trade.');
+  assert.equal(close(a, 27.4).content, '<@77> I sold PSY for +$27.40.');
   assert.ok(close(a, 0.4), 'a small win pings too'); assert.equal(close(a, 0.001), null); assert.equal(close(a, -30), null);
   assert.ok(close(add('random', 'P9'), 50), 'every card in the wins channel pings');
 });
