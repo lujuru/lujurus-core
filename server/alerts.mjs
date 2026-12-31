@@ -351,7 +351,7 @@ export function startAlerts() {
     kv.set('alert-last', last);
     if (tick % 3 === 0) greenRound();
     if (tick % 15 === 0) moveRound();
-    if (tick % 30 === 0) positionsRound();
+    if (tick % 30 === 0) try { positionsRound(); } catch (e) { console.error('positions update', e.message); }
     // Daily card once a day at the chosen Eastern-time hour.
     const dayKey = etDay();
     if (a.daily && etParts().h === a.dailyHour && kv.get('alert-daily', '') !== dayKey) { if (enqueue(asLog(dailyJob()))) kv.set('alert-daily', dayKey); }

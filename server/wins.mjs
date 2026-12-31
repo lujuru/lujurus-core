@@ -18,9 +18,9 @@ export function positionsCard(now = Date.now()) {
 }
 // Every coin with a trade closed in profit so far, once each, biggest first. Only the winning trades are added up.
 export function pastWins() {
-  const coins = byCoin(db.prepare("SELECT * FROM positions WHERE status = 'closed' AND pnl_usd >= 0.005 ORDER BY closed_at").all()).map(L => ({ L, pnl: sum(L, p => p.pnl_usd) })).sort((a, b) => b.pnl - a.pnl).slice(0, 60);
+  const coins = byCoin(db.prepare("SELECT * FROM positions WHERE status = 'closed' AND pnl_usd >= 0.005 ORDER BY closed_at").all()).map(L => ({ L, pnl: sum(L, p => p.pnl_usd) })).sort((a, b) => b.pnl - a.pnl).slice(0, 55);   // Discord takes ten pictures in one message
   if (!coins.length) return null;
   const all = sum(coins, c => c.pnl), title = `${coins.length} coins won so far`, lost = db.prepare("SELECT COALESCE(SUM(pnl_usd), 0) n FROM positions WHERE status = 'closed' AND pnl_usd < 0").get().n, sub = `Winning trades only. The losing trades came to ${money(lost)}. Paper money.`;
   const rows = coins.map(c => [coinLabel(c.L[0]), signed(c.pnl), C.up, `${[...new Set(c.L.map(p => laneName(p.lane)))].join(', ')} · sold ${day(c.L.at(-1).closed_at)}`]);
-  return { files: sheet({ kicker: 'All wins', title, side: signed(all), sideColor: C.up, sub, blocks: [{ rows }] }).slice(0, 10), alt: `${title}, ${signed(all)}. ${sub}` };
+  return { files: sheet({ kicker: 'All wins', title, side: signed(all), sideColor: C.up, sub, blocks: [{ rows }] }), alt: `${title}, ${signed(all)}. ${sub}` };
 }

@@ -147,8 +147,10 @@ test('one post per coin in a channel: later news changes that post, and the posi
     const wins = () => calls.filter(c => c[1].includes('/888/') && /ONE/.test(c[2])), again = async k => { const e = Number(sell()); desk.kv.set('alert-last', e); desk.kv.set('alert-pending', [{ key: e + 'win', id: e, at: Date.now() }]); al.resume(); await wait(() => wins().length === k); };
     await again(1); await again(2); gone = true; await again(4);
     assert.deepEqual(wins().map(c => c[0]), ['POST', 'PATCH', 'PATCH', 'POST'], 'changed in place; a deleted one is posted again'); assert.ok(desk.kv.get('coin-posts')['888'].OLD1, 'older posts are found');
-    al.positionsRound(now); assert.equal(al.positionsRound(now + 6e4), 0, 'every half hour'); al.positionsRound(now + 31 * 6e4);
-    await wait(() => calls.some(c => c[0] === 'DELETE')); assert.equal(calls.filter(c => c[0] === 'DELETE').length, 1);
+    // As on the server: cards are orders for the drawing thread here, not pictures.
+    const { drawInBackground } = await import('../drawing.mjs'); drawInBackground();
+    try { al.positionsRound(now); assert.equal(al.positionsRound(now + 6e4), 0, 'every half hour'); al.positionsRound(now + 31 * 6e4); await wait(() => calls.some(c => c[0] === 'DELETE')); } finally { drawInBackground(false); }
+    assert.equal(calls.filter(c => c[1] === '/channels/888/messages' && !c[2]).length, 3, 'the past wins once, and two updates'); assert.equal(calls.filter(c => c[0] === 'DELETE').length, 1);
   } finally { globalThis.fetch = real; delete process.env.DISCORD_TOKEN; }
 });
 test('only a conviction buy pings, once per coin, in one plain sentence', async () => {
