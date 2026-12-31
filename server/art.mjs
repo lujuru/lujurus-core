@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { readJpeg } from './pictures.mjs';
 import { mix3, hex } from './scene.mjs';
 const DIR = new URL('./assets/art/', import.meta.url);
-export const GLASS = 0.44;   // how dark the glass panel is; John chose 44%
+export const GLASS = 0.44;   // how dark the glass is on profit cards; John chose 44%. Every other card keeps a nearly solid panel
 export const NAMES = (() => { try { return fs.readdirSync(DIR).filter(f => f.endsWith('.jpg')).map(f => f.slice(0, -4)).sort(); } catch { return []; } })();
 export const load = name => { try { return readJpeg(fs.readFileSync(new URL(name + '.jpg', DIR)), 2048); } catch { return null; } };
 
@@ -21,7 +21,7 @@ export function accent(img) {
 }
 export function artTheme(img) {
   const E = accent(img), panel = mix3(E, [8, 12, 20], 0.84), pale = mix3(E, [255, 255, 255], 0.9);
-  return { art: true, dark: true, night: true, skyMid: [10, 14, 22], panel, edge: E, bar: parseInt(hex(E).slice(1), 16),
+  return { art: true, dark: true, night: true, skyMid: [10, 14, 22], panel, panelDeep: mix3(panel, [0, 0, 0], 0.3), page: mix3(panel, [0, 0, 0], 0.45), edge: E, bar: parseInt(hex(E).slice(1), 16),
     ink: '#fefefe', soft: '#fefefe', text: '#fefefe', textSoft: '#f1f3f6', footText: '#fefefe', up: '#74f0b8', down: '#ff9c9c', good: '#74f0b8', bad: '#ff9c9c',
     line: '#8f98a6', dot: '#fefefe', dotText: '#11273e', badge: hex(mix3(E, [8, 12, 20], 0.62)), badgeText: hex(pale), chip: hex(mix3(E, [8, 12, 20], 0.62)), chipText: hex(pale) };
 }

@@ -49,8 +49,8 @@ export class Card {
      Card colors are named after the light design. On a dark card, tone() swaps each for its dark partner. */
   tone(h) { return this.swap?.[h] || h; }
   // top: how far the open landscape reaches. foot: how much landscape shows along the bottom. Between them lies the glass panel.
-  scene(top, foot, panel, choice = pick()) {
-    if (choice.kind === 'art') { const img = load(choice.mood); if (img) return this.artScene(img, panel); choice = pick(Math.random, true); }
+  scene(top, foot, panel, { clear = false, choice = pick() } = {}) {   // clear: see-through glass over a painted scene, for profit cards only
+    if (choice.kind === 'art') { const img = load(choice.mood); if (img) return this.artScene(img, panel, clear); choice = pick(Math.random, true); }
     const T = this.T = theme(choice.kind, choice.mood), m = maker(choice.seed), W = this.w, H = this.h, f = T.foot, dark = T.dark, box = (a, b, c, d) => [a * S, b * S, c * S, d * S];
     if (dark) this.swap = { [C.ink]: T.text, [C.ink2]: T.textSoft, [C.ink3]: hex(rgb(T.textSoft).map(v => v * 0.86)), [C.line]: T.line, [C.up]: T.up, [C.down]: T.down, [C.amb]: hex(T.edge.map(v => v + (255 - v) * 0.35)), [C.upSoft]: '#12402f', [C.downSoft]: '#4a1f2b', [C.ambSoft]: T.badge, [C.track]: T.badge, '#ffffff': hex(T.panel), '#b07a00': '#ffc95f',
       '#e9f6f0': '#12402f', '#0a6b4c': '#6ff0bb', '#fff4e0': '#4a3510', '#8a5300': '#ffd58a', '#fde9ec': '#4a1f2b', '#a3203a': '#ffa3ab', '#eef1f6': T.badge, '#44536a': T.textSoft };
@@ -68,14 +68,15 @@ export class Card {
     this.panel(...panel, 20);
     return T;
   }
-  // One of John's painted scenes over the whole card, darker behind the text at the top and bottom, with clear dark glass in the middle.
-  artScene(img, [x, y, w, h]) {
-    const T = this.T = artTheme(img), W = this.W, H = this.H, box = hex(T.panel);
+  // One of John's painted scenes over the whole card, darker behind the text at the top and bottom, with a dark panel in the middle: clear glass on profit cards, nearly solid on all others (John, Dec 31).
+  artScene(img, [x, y, w, h], clear) {
+    const T = this.T = { ...artTheme(img), clear }, W = this.W, H = this.H, box = hex(T.panel);
     this.swap = { [C.ink]: T.text, [C.ink2]: T.textSoft, [C.ink3]: '#dfe4ec', [C.line]: T.line, [C.up]: T.up, [C.down]: T.down, [C.amb]: '#a9d2ff', [C.upSoft]: '#12402f', [C.downSoft]: '#4a1f2b', [C.ambSoft]: T.badge, [C.track]: T.badge, '#ffffff': box, '#b07a00': '#ffc95f',
       '#e9f6f0': '#12402f', '#0a6b4c': '#6ff0bb', '#0a5a41': '#6ff0bb', '#fff4e0': '#4a3510', '#8a5300': '#ffd58a', '#fde9ec': '#4a1f2b', '#a3203a': '#ffa3ab', '#eef1f6': T.badge, '#eef4fc': T.badge, '#44536a': T.textSoft };
     cover(this.px, W, H, img);
     const a = y * S, b = (y + h) * S;
     for (let j = 0; j < H; j++) { const t = j / a, k = t < 0.92 ? 0.47 - 0.27 * t / 0.92 : t < 1.12 ? 0.2 * (1.12 - t) / 0.2 : j > b ? 0.47 * (j - b) / (H - b) : 0; if (k) for (let i = j * W, e = i + W; i < e; i++) this.blend(i, [0, 0, 0], k); }
+    if (!clear) { this.panel(x, y, w, h, 20); return T; }   // logs, research and the rest: the same nearly solid panel as on a drawn landscape
     this.calm(x, y, x + w, y + h);
     const X = x * S, w2 = w * S, h2 = b - a, R = 20 * S, under = new Float32Array(w2 * h2 * 3);
     for (let j = 0; j < h2; j++) for (let i = 0, o = ((a + j) * W + X) * 3; i < w2 * 3; i++) under[j * w2 * 3 + i] = this.px[o + i];
@@ -216,7 +217,7 @@ export class Card {
     let w = this.measure(font, text, spacing);
     let pen = (align === 'right' ? x - w : align === 'center' ? x - w / 2 : x) * S;
     const top = (y + this.down) * S;
-    if (this.T?.art && c[0] + c[1] + c[2] > 380) this.shadow(f, text, pen, top, spacing);
+    if (this.T?.clear && c[0] + c[1] + c[2] > 380) this.shadow(f, text, pen, top, spacing);
     for (const ch of text) {
       const g = f.g[ch] || f.g['?'];
       const [adv, bx, by, gw, gh, off] = g;
@@ -271,7 +272,7 @@ const price = n => n == null || !isFinite(n) ? '--' : n > 0 && n < 1e-9 ? 'almos
 const initial = t => (clean(t).match(/[A-Za-z0-9]/)?.[0] || '?').toUpperCase();
 // facts: six [label, value, color]. extra: { logo, record: { wins, trades } }
 function coinCard({ lane, at, state, pnl, percent, label, invested, entry, current, facts, extra = {} }) {
-  const c = new Card(SW, 700), L = 44, R = SW - 45, name = LANE[lane] || lane || 'Paper', T = c.scene(318, 103, [28, 318, SW - 56, 267]), col = pnl > 0.004 ? T.up : pnl < -0.004 ? T.down : T.textSoft;
+  const c = new Card(SW, 700), L = 44, R = SW - 45, name = LANE[lane] || lane || 'Paper', T = c.scene(318, 103, [28, 318, SW - 56, 267], { clear: true }), col = pnl > 0.004 ? T.up : pnl < -0.004 ? T.down : T.textSoft;
   c.calm(16, 16, SW - 16, 306); if (!T.dark) c.calm(SW / 2 + 60, 594, SW - 12, 690);
   // the lane, what happened, and when
   c.circle(73, 72, 29, T.dot); c.text('bold30', initial(name), 73, 54, T.dotText || '#fefefe', { align: 'center' });
