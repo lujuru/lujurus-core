@@ -110,19 +110,30 @@ test('a bot that goes quiet gets one red Discord notice, then a green one when i
     assert.deepEqual(sent.filter(t => /Quiet test/.test(t)).map(t => t.split('.')[0]), ['Quiet test stopped', 'Quiet test is running again']);
   } finally { globalThis.fetch = real; delete process.env.DISCORD_TOKEN; }
 });
-test('the wins channel gets closed trades with a profit, and nothing else', async () => {
-  const { winJob } = await import('../alerts.mjs');
-  const add = pnl => { const at = Date.now(); const id = +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, size_usd, qty, remaining, cost_usd, status, closed_at, proceeds_usd, pnl_usd) VALUES ('main','solana','W1','WIN',?,1,40,40,0,40,'closed',?,?,?)").run(at - 6e4, at, 40 + (pnl || 0), pnl).lastInsertRowid;
-    db.prepare("INSERT INTO fills (position_id, at, side, fill_price, qty, usd, reason) VALUES (?,?,'sell',1,40,40,'TP')").run(id, at); return id; };
-  const win = add(12);
-  assert.equal(winJob(win, Date.now()), null, 'nothing before the channel exists');
-  desk.kv.set('channel-jobs', { x: { done: 1, channels: { wins: '555' } } });
-  const card = await winJob(win, Date.now())();
-  assert.equal(card.to, '555'); assert.ok(card.png.length > 1000);
-  for (const pnl of [-5, 0, 0.001, null]) assert.equal(winJob(add(pnl), Date.now()), null);
+test('the conviction channel follows a conviction coin, winning or losing, and nothing else', async () => {
+  const { followJob, moveRound } = await import('../alerts.mjs'), now = Date.now();
+  const add = (lane, token, why, pnl) => { const id = +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, size_usd, qty, remaining, cost_usd, status, closed_at, proceeds_usd, pnl_usd, conviction) VALUES (?,'solana',?,'WIN',?,1,40,40,0,40,'closed',?,?,?,?)").run(lane, token, now - 6e4, now, 40 + pnl, pnl, why).lastInsertRowid;
+    db.prepare("INSERT INTO fills (position_id, at, side, fill_price, qty, usd, reason) VALUES (?,?,'sell',1,40,40,'TP')").run(id, now); return id; };
+  const loser = add('main', 'W1', 'x', -12);
+  assert.equal(followJob('sell', loser, now), null, 'nothing before the channel exists');
+  desk.kv.set('channel-jobs', { x: { done: 1, channels: { conviction: '555', green: '777' } } });
+  const card = await followJob('sell', loser, now)(); assert.equal(card.to, '555'); assert.equal(card.msg.content, 'I sold WIN for −$12.00.'); assert.ok(!card.msg.ping); assert.ok(card.png.length > 1000);
+  for (const id of [add('main', 'W2', null, 50), add('random', 'W3', null, 50), add('random', 'W4', 'x', 50), add('runner', 'W1', 'x', 9)]) assert.equal(followJob('sell', id, now), null, 'a normal or random win, or a second lane');
+  // A random buy that proves itself is moved over once, and its sale follows.
+  db.exec("UPDATE positions SET status = 'closed' WHERE status = 'open'"); desk.kv.set('moved-over', {});
+  const good = { safety: 'clean', lpLocked: 100, holders: 900, top10: 15, devPct: 0 }, judge = f => db.prepare("INSERT INTO decisions (at, chain, token, features) VALUES (?,'solana','M1',?)").run(now, JSON.stringify(f));
+  const m = +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, last_price, qty, remaining, cost_usd, proceeds_usd, status, mood, entry_liq, last_liq) VALUES ('random','solana','M1','MOV',?,1,1.6,40,40,40,0,'open','normal',50000,60000)").run(now).lastInsertRowid;
+  assert.equal(moveRound(), 0, 'nothing known about it'); judge({ ...good, devPct: 20 }); assert.equal(moveRound(), 0, 'a developer with too much'); judge(good);
+  const set = (k, v) => db.prepare(`UPDATE positions SET ${k} = ? WHERE id = ?`).run(v, m);
+  set('last_price', 1.1); assert.equal(moveRound(), 0, 'not up enough'); set('last_price', 1.6); set('mood', 'weak'); assert.equal(moveRound(), 0); set('mood', 'strong'); set('last_liq', 30000); assert.equal(moveRound(), 0, 'the pool shrank'); set('last_liq', 60000);
+  const real = globalThis.fetch, sent = []; process.env.DISCORD_TOKEN = 't'; globalThis.fetch = async (u, init) => { if (init?.body?.get) sent.push([String(u), JSON.parse(init.body.get('payload_json')).content]); return new Response('{}', { status: 200 }); };
+  try { assert.equal(followJob('sell', m, now), null); assert.equal(moveRound(), 1); assert.equal(moveRound(), 0, 'once'); for (let k = 0; k < 60 && !sent.some(x => /MOV/.test(x[1])); k++) await new Promise(r => setTimeout(r, 100)); } finally { globalThis.fetch = real; delete process.env.DISCORD_TOKEN; }
+  const said = sent.find(x => /MOV/.test(x[1])); if (said) { assert.match(said[0], /555/); assert.match(said[1], /MOV was bought randomly\. Now I think it's a conviction play: up 60%/); }
+  db.prepare("INSERT INTO fills (position_id, at, side, fill_price, qty, usd, reason) VALUES (?,?,'sell',1.6,20,32,'TP1')").run(m, now); assert.equal((await followJob('partial', m, now)()).msg.content, 'I took profit on part of MOV.');
+  assert.ok(said, 'the message was sent'); db.exec("UPDATE positions SET status = 'closed' WHERE status = 'open'");
 });
 test('only a conviction buy pings, once per coin, in one plain sentence', async () => {
-  const { buyPing, callJob, winJob } = await import('../alerts.mjs'), now = Date.now();
+  const { buyPing, callJob, followJob } = await import('../alerts.mjs'), now = Date.now();
   const add = (lane, token, why = null, sym = 'PSY') => +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, cost_usd, first_usd, status, conviction) VALUES (?,'solana',?,?,?,1,100,100,'open',?)").run(lane, token, sym, now, why).lastInsertRowid;
   const plain = add('main', 'P1'), a = add('momentum', 'P1', 'locked liquidity');
   assert.equal(buyPing(plain, now, '77'), null, 'a normal buy never pings');
@@ -133,8 +144,8 @@ test('only a conviction buy pings, once per coin, in one plain sentence', async 
   desk.kv.set('ping-user', '77');
   for (const id of [plain, a]) db.prepare("INSERT INTO fills (position_id, at, side, fill_price, qty, usd, reason) VALUES (?,?,'buy',1,40,40,'x'), (?,?,'sell',2,40,80,'x')").run(id, now, id, now);
   assert.equal(callJob(plain, now), null); const call = await callJob(a, now)(); assert.equal(call.to, '555'); assert.equal(call.msg.ping, '77'); assert.ok(call.png.length > 1000);
-  db.prepare("UPDATE positions SET status = 'closed', closed_at = ?, pnl_usd = 27.4 WHERE id = ?").run(now, a); const win = await winJob(a, now)();
-  assert.equal(win.msg.content, 'I sold PSY for +$27.40.'); assert.equal(win.msg.ping, undefined, 'a win is posted without a ping'); desk.kv.set('ping-user', null);
+  db.prepare("UPDATE positions SET status = 'closed', closed_at = ?, pnl_usd = 27.4 WHERE id = ?").run(now, a); const win = await followJob('sell', a, now)();
+  assert.equal(win.msg.content, 'I sold PSY for +$27.40.'); assert.equal(win.msg.ping, undefined, 'a sale is posted without a ping'); desk.kv.set('ping-user', null);
 });
 test('a card still waiting when the server restarts is sent afterwards, once', async () => {
   const { resume } = await import('../alerts.mjs'), at = Date.now(), real = globalThis.fetch, sent = [];
@@ -152,8 +163,8 @@ test('the green channel gets a coin the moment it is in profit, once per step, a
   const { greenRound, greenJob } = await import('../alerts.mjs'); desk.kv.set('green', {}); db.exec("UPDATE positions SET status = 'closed' WHERE status = 'open'");
   const add = (lane, price) => +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, last_price, qty, remaining, cost_usd, proceeds_usd, status) VALUES (?,'solana','G1','GRN',?,1,?,40,40,40,0,'open')").run(lane, Date.now(), price).lastInsertRowid;
   const a = add('main', 0.95), set = (id, x) => db.prepare('UPDATE positions SET last_price = ? WHERE id = ?').run(x, id);
-  desk.kv.set('channel-jobs', { x: { done: 1, channels: { wins: '555' } } }); set(a, 1.1); assert.equal(greenRound(), 0, 'no channel yet');
-  desk.kv.set('channel-jobs', { x: { done: 1, channels: { wins: '555', green: '777' } } });
+  desk.kv.set('channel-jobs', { x: { done: 1, channels: { conviction: '555' } } }); set(a, 1.1); assert.equal(greenRound(), 0, 'no channel yet');
+  desk.kv.set('channel-jobs', { x: { done: 1, channels: { conviction: '555', green: '777' } } });
   set(a, 0.95); assert.equal(greenRound(), 0, 'red'); set(a, 1.01); assert.equal(greenRound(), 1, 'just green'); assert.equal(greenRound(), 0, 'once');
   set(a, 0.9); greenRound(); set(a, 1.05); assert.equal(greenRound(), 0, 'back and forth is one card'); set(a, 1.6); assert.equal(greenRound(), 1, 'a step up');
   const b = add('runner', 1.55); assert.equal(greenRound(), 0, 'a second lane in the same coin adds nothing'); set(b, 2.1); assert.equal(greenRound(), 1);

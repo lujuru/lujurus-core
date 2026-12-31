@@ -14,6 +14,7 @@ import { reasonText } from './executor.mjs';
 import { coinLogo } from './lookup.mjs';
 import { updateCard } from './buying.mjs';
 import { positionOut } from './bridge.mjs';
+import { provenItself } from './conviction.mjs';
 import { setUpChannels, channelId, ownerId } from './channels.mjs';
 
 const API = 'https://discord.com/api/v10';
@@ -31,7 +32,7 @@ export function saveAlerts(b) {
 let me = null, token = null, busy = false;
 const queue = [];
 
-// The only plain text is a ping (buyPing) and the one line above a win. Everything else is a picture card, with a side bar in that picture's color.
+// The only plain text is the one line above a card in the conviction channel. Everything else is a picture card, with a side bar in that picture's color.
 // "Copy address" answers with a message that holds only the address, which is easy to copy on a phone.
 // Link buttons open the chart and the coin's page. Nothing links to HQ.
 export const copyButton = token => ({ type: 2, style: 1, label: 'Copy address', custom_id: 'copy:' + token });
@@ -80,9 +81,9 @@ function event(e, a, only = null) {
   if (!e.ref) return;
   const ref = +e.ref;
   if (e.kind === 'buy' && a.buys) { add('card', buyJob(ref, e.at), true); add('call', callJob(ref, e.at), true); }   // the call goes ahead of the plain card: it is the one that pings
-  else if (e.kind === 'sell') { if (a.sells) add('card', tradeJob('sell', ref, e.at)); add('win', winJob(ref, e.at)); add('green', greenJob('sell', ref, e.at)); }
-  else if (e.kind === 'add' && a.buys) add('card', tradeJob('add', ref, e.at));
-  else if (e.kind === 'partial') { if (a.partials) add('card', tradeJob('partial', ref, e.at)); add('green', greenJob('partial', ref, e.at)); }
+  else if (e.kind === 'sell') { if (a.sells) add('card', tradeJob('sell', ref, e.at)); add('follow', followJob('sell', ref, e.at)); add('green', greenJob('sell', ref, e.at)); }
+  else if (e.kind === 'add') { if (a.buys) add('card', tradeJob('add', ref, e.at)); add('follow', followJob('add', ref, e.at)); }
+  else if (e.kind === 'partial') { if (a.partials) add('card', tradeJob('partial', ref, e.at)); add('follow', followJob('partial', ref, e.at)); add('green', greenJob('partial', ref, e.at)); }
   else if (e.kind === 'signal' && a.signals) add('card', signalJob(ref));
 }
 // After a restart: send what was still waiting, unless it is over an hour old.
@@ -99,7 +100,7 @@ async function pump() {
       try {
         const { msg, png, filename, to } = await job();
         // Also on the website (posts.mjs). A retry does not save it twice.
-        if (!job.kept) { job.kept = true; try { keep({ msg, png, filename }, ['wins', 'logs', 'green'].find(n => to && to === channelId(kv, n)) || 'activity'); } catch (e) { console.error('keeping a post', e.message); } }
+        if (!job.kept) { job.kept = true; try { keep({ msg, png, filename }, ['conviction', 'logs', 'green'].find(n => to && to === channelId(kv, n)) || 'activity'); } catch (e) { console.error('keeping a post', e.message); } }
         await send(msg, png, filename, to); queue.shift(); settled(job); job.sent?.(); me?.done(`Sent ${filename}`); }
       catch (e) {
         if (e.wait || e.transient) {
@@ -138,33 +139,51 @@ export function tradeJob(kind, posId, at = Date.now()) {
     return { msg: { ...coinBits(p.chain, p.token), alt, position: p.id }, png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
   };
 }
-// Pings John in the wins channel, for conviction buys only (his rule, Dec 31: "ping me for those coins, nothing else").
-// Once per coin, one plain sentence, and none once the news is over 2 minutes old. The card holds the details.
-// Every other buy is only in activity. A trade that closed with a profit is still posted in wins, without a ping.
+// The conviction channel (once called wins; John, Dec 31): only coins the bot believes in, from what it found out and from its own past
+// results. Everything about such a coin is posted there, winning or losing: the buy, money added, profit taken and the sale.
+// Every other buy is only in activity. Only conviction plays ping John ("nothing else"), once per coin, and not once the news is over
+// 2 minutes old. Several lanes often buy the same coin: the first one stands for it. The card holds the details.
+//   Moved over   a coin bought normally, or by the Random lane, that goes well and now looks right (provenItself in conviction.mjs)
+//                is posted there too, and the message says it was not a conviction buy. Its label and money stay as they were.
 const coinName = p => String(p.symbol || '').replace(/[^\p{L}\p{N} $._-]/gu, '').slice(0, 30) || 'a coin';
-const pingable = (p, at, user) => p && user && Date.now() - at <= 120e3;
+const row = id => db.prepare('SELECT * FROM positions WHERE id = ?').get(id), pinged = (user, text) => user ? { ping: user, content: `<@${user}> ${text}` } : { content: text };
+const isCall = p => !!p?.conviction && p.lane !== 'random' && !db.prepare("SELECT 1 FROM positions WHERE chain = ? AND token = ? AND conviction IS NOT NULL AND lane != 'random' AND id < ? AND opened_at > ?").get(p.chain, p.token, p.id, p.opened_at - 30 * 60e3);
+const moved = p => kv.get('moved-over', {})[p.chain + ':' + p.token]?.id === p.id;
 export function buyPing(posId, at, user = kv.get('ping-user', null)) {
-  const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
-  if (!pingable(p, at, user) || !p.conviction) return null;
-  if (db.prepare("SELECT 1 FROM positions WHERE chain = ? AND token = ? AND conviction IS NOT NULL AND id < ? AND opened_at > ?").get(p.chain, p.token, p.id, p.opened_at - 30 * 60e3)) return null;
-  return { ping: user, content: `<@${user}> I bought ${coinName(p)}. Conviction buy: ${money(p.first_usd)}.` };
+  const p = row(posId);
+  return user && isCall(p) && Date.now() - at <= 120e3 ? pinged(user, `I bought ${coinName(p)}. Conviction buy: ${money(p.first_usd)}.`) : null;
 }
-// The call goes to the wins channel. Until that channel exists, the ping goes with the card in the main one.
+// Until the channel exists, the ping goes with the card in the main one.
 const buyJob = (posId, at) => async () => {
   const card = await tradeJob('buy', posId, at)();
-  return channelId(kv, 'wins') ? card : { ...card, msg: { ...card.msg, ...buyPing(posId, at) } };
+  return channelId(kv, 'conviction') ? card : { ...card, msg: { ...card.msg, ...buyPing(posId, at) } };
 };
 export function callJob(posId, at) {
-  const to = channelId(kv, 'wins');
-  return to && buyPing(posId, at) ? async () => { const card = await tradeJob('buy', posId, at)(); return { ...card, to, msg: { ...card.msg, ...buyPing(posId, at) } }; } : null;
+  const to = channelId(kv, 'conviction'), p = to && row(posId);
+  return p && isCall(p) ? async () => { const card = await tradeJob('buy', posId, at)(); return { ...card, to, msg: { ...card.msg, content: `I bought ${coinName(p)}. Conviction buy: ${money(p.first_usd)}.`, ...buyPing(posId, at) } }; } : null;
 }
-// The wins channel gets a second copy of the card when a whole trade closed with a profit, part-sales included.
-export function winJob(posId, at) {
-  const to = channelId(kv, 'wins'), p = to && db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
-  return p && p.pnl_usd >= 0.005 ? async () => {
-    const card = await tradeJob('sell', posId, at)();
-    return { ...card, to, msg: { ...card.msg, content: `I sold ${coinName(p)} for ${signed(p.pnl_usd)}.` } };
+// What happened next with a coin that is in the conviction channel. kind: add, partial or sell. No ping.
+export function followJob(kind, posId, at) {
+  const to = channelId(kv, 'conviction'), p = to && row(posId);
+  return p && (isCall(p) || moved(p)) ? async () => {
+    const card = await tradeJob(kind, posId, at)(), n = coinName(p);
+    return { ...card, to, msg: { ...card.msg, content: kind === 'sell' ? `I sold ${n} for ${signed(p.pnl_usd)}.` : kind === 'add' ? `I added money to ${n}.` : `I took profit on part of ${n}.` } };
   } : null;
+}
+export function moveRound() {
+  const to = channelId(kv, 'conviction'); if (!to) return 0;
+  const was = kv.get('moved-over', {}), open = db.prepare("SELECT * FROM positions WHERE status = 'open' AND last_price > 0").all().map(positionOut), held = new Set(open.map(p => p.chain + ':' + p.token));
+  const now = Object.fromEntries(Object.entries(was).filter(([k, v]) => held.has(k) || Date.now() - v.at < 864e5)); let n = 0;
+  for (const p of [...open].sort((a, b) => b.pnlPct - a.pnlPct)) {
+    const k = p.chain + ':' + p.token; if (now[k] || open.some(q => q.conviction && q.chain === p.chain && q.token === p.token)) continue;
+    const r = provenItself(p, settings()); if (!r.ok) continue;
+    const text = `${coinName(p)} was ${p.lane === 'random' ? 'bought randomly' : 'a normal buy'}. Now I think it's a conviction play: up ${p.pnlPct.toFixed(0)}%, ${r.why}.`;
+    const job = async () => ({ to, png: positionCard(p, { logo: await coinLogo(p.chain, p.token), record: laneStats(p.lane) }), filename: `conviction-${p.id}.png`,
+      msg: { ...coinBits(p.chain, p.token), ...pinged(kv.get('ping-user', null), text), position: p.id, alt: `Paper trade, ${p.lane} lane. ${coinName(p)} is up ${signed(p.pnl)} (+${p.pnlPct.toFixed(1)}%), still open. Invested ${money(p.cost_usd)}.` } });
+    if (enqueue(job)) { now[k] = { id: p.id, at: Date.now() }; n++; }
+  }
+  if (JSON.stringify(now) !== JSON.stringify(was)) kv.set('moved-over', now);
+  return n;
 }
 
 // The green channel (John, Dec 31): only coins that are in profit. One card the moment a coin goes into profit, one at each
@@ -284,12 +303,13 @@ export function startAlerts() {
     let last = kv.get('alert-last', 0);
     const rows = db.prepare("SELECT * FROM events WHERE id > ? AND kind IN ('buy','add','sell','partial','signal') ORDER BY id LIMIT 20").all(last);
     for (const e of rows) {
-      if (queue.length >= capacity - 2) break; // A win needs three places. Keep the cursor before unscheduled alerts.
+      if (queue.length >= capacity - 2) break; // A sale can need three places. Keep the cursor before unscheduled alerts.
       last = e.id;
       event(e, a);
     }
     kv.set('alert-last', last);
     if (tick % 3 === 0) greenRound();
+    if (tick % 15 === 0) moveRound();
     // Daily card once a day at the chosen Eastern-time hour.
     const dayKey = etDay();
     if (a.daily && etParts().h === a.dailyHour && kv.get('alert-daily', '') !== dayKey) { if (enqueue(asLog(dailyJob()))) kv.set('alert-daily', dayKey); }

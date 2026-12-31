@@ -33,6 +33,17 @@ export function conviction(d, f, s) {
   return { ok, usd: ok ? Math.min(MOST, s.convictionUsd * (more ? 1.5 : 1)) : 0, why: checks.filter(c => c[0]).map(c => c[1]), missing };
 }
 
+// A coin that was not a conviction buy: has it earned that name since? It must be clearly up, still look healthy to the Manager's
+// own check, and pass what a conviction buy needs on safety, holders, developer and past results. "Early" cannot count any more.
+export function provenItself(p, s) {
+  const newest = db.prepare('SELECT features FROM decisions WHERE chain = ? AND token = ? ORDER BY id DESC LIMIT 1').get(p.chain, p.token), f = parse(newest?.features, {});
+  const strong = p.mood === 'strong';
+  const ok = p.pnlPct >= 25 && (strong || (p.mood !== 'weak' && p.pnlPct >= 50)) && f.safety === 'clean' && !f.blocked && f.lpLocked >= 50 && f.holders >= 300 && f.top10 != null && f.top10 < 30
+    && f.devPct != null && f.devPct <= 4 && !(f.insiders > 0) && !(f.networkWallets >= 4) && p.last_liq >= s.minLiquidity && !(p.entry_liq && p.last_liq < p.entry_liq * 0.9)
+    && fromTrades(f, kv.get('trade-lessons', null), p.name, p.symbol) >= 0 && holdPoints(f, p.name, p.symbol) >= 0;
+  return { ok, why: `${strong ? 'still strong, ' : ''}clean safety check, ${f.holders} holders, and its pool has not shrunk` };
+}
+
 // The stop after an add. First-buy dollars at the normal stop distance is all the whole position may lose, costs aside.
 export const addStop = (p, avg, total, s) => Math.max(p.stop_price || 0, avg * (1 - s.stopLossPct / 100 * Math.min(1, (p.first_usd || p.cost_usd) / total)));
 
