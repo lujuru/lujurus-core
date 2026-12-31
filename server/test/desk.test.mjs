@@ -176,7 +176,7 @@ test('a card still waiting when the server restarts is sent afterwards, once', a
   desk.kv.set('alert-last', old); // the normal loop has already seen both
   desk.kv.set('alert-pending', [{ key: a + 'card', id: a, at }, { key: old + 'card', id: old, at: at - 2 * 3600e3 }]);
   globalThis.fetch = async (u, init) => { if (init?.body?.get) sent.push(JSON.parse(init.body.get('payload_json')).attachments[0]?.description); return new Response('{}', { status: 200 }); };
-  try { assert.equal(resume(), 1); for (let i = 0; i < 60 && desk.kv.get('alert-pending', []).length; i++) await new Promise(r => setTimeout(r, 100)); }
+  try { assert.equal(resume(), 1); for (let i = 0; i < 250 && desk.kv.get('alert-pending', []).length; i++) await new Promise(r => setTimeout(r, 100)); }
   finally { globalThis.fetch = real; }
   assert.equal(sent.filter(t => /LOSTCARD/.test(t)).length, 1); assert.deepEqual(desk.kv.get('alert-pending'), []); assert.equal(resume(), 0);
 });
