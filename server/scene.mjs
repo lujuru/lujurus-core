@@ -1,9 +1,11 @@
 // Paints the landscape behind every card: misty ridges, soft clouds, a snowy peak, pines. After John's two sample cards (Dec 28).
 // Nothing is loaded or copied. Each card gets a new landscape from random numbers, so no two are the same.
 //   The places are in places.mjs, one per show he likes. Never any characters.
+//   John's own painted scenes (art.mjs) are in the same deck.
 //   Their colors are in palettes.mjs. A shuffled deck of every place in every mood keeps cards from repeating.
 import { PLACES } from './places.mjs';
 import { PALETTES } from './palettes.mjs';
+import { NAMES } from './art.mjs';
 export const KINDS = Object.keys(PALETTES);
 const clamp = (v, a = 0, b = 1) => v < a ? a : v > b ? b : v, mix = (a, b, t) => a + (b - a) * t;
 export const ease = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t); };
@@ -12,9 +14,11 @@ export const hex = c => '#' + c.map(v => Math.round(clamp(v, 0, 255)).toString(1
 export const rgbOf = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 let deck = [], next = null;
 export const force = x => { next = x; };   // for previews and tests
-export function pick(rnd = Math.random) {
+export const deckOf = () => [...KINDS.flatMap(k => PALETTES[k].map((_, mood) => [k, mood])), ...NAMES.map(n => ['art', n])];
+export function pick(rnd = Math.random, drawn = false) {   // drawn: only a drawn one, when a painted scene cannot be read
   if (next) { const x = next; next = null; return x; }
-  if (!deck.length) { deck = KINDS.flatMap(k => PALETTES[k].map((_, mood) => [k, mood])); for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; } }
+  if (!deck.length) { deck = deckOf(); for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; } }
+  if (drawn) { const all = deckOf().filter(d => d[0] !== 'art'), [kind, mood] = all[Math.floor(rnd() * all.length)]; return { kind, mood, seed: Math.floor(rnd() * 2 ** 31) }; }
   const [kind, mood] = deck.pop(); return { kind, mood, seed: Math.floor(rnd() * 2 ** 31) };
 }
 export const lum = c => c.map(v => v / 255).map(x => x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0);

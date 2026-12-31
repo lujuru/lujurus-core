@@ -3,6 +3,7 @@
 // assets/fonts.bin, and a PNG encoder. Cards never contain links, contract addresses or the HQ name.
 import { writeJpeg } from './pictures.mjs';
 import { paint, pick, theme, maker, hex } from './scene.mjs';
+import { GLASS, load, cover, artTheme, soften } from './art.mjs';
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 import path from 'node:path';
@@ -49,6 +50,7 @@ export class Card {
   tone(h) { return this.swap?.[h] || h; }
   // top: how far the open landscape reaches. foot: how much landscape shows along the bottom. Between them lies the glass panel.
   scene(top, foot, panel, choice = pick()) {
+    if (choice.kind === 'art') { const img = load(choice.mood); if (img) return this.artScene(img, panel); choice = pick(Math.random, true); }
     const T = this.T = theme(choice.kind, choice.mood), m = maker(choice.seed), W = this.w, H = this.h, f = T.foot, dark = T.dark, box = (a, b, c, d) => [a * S, b * S, c * S, d * S];
     if (dark) this.swap = { [C.ink]: T.text, [C.ink2]: T.textSoft, [C.ink3]: hex(rgb(T.textSoft).map(v => v * 0.86)), [C.line]: T.line, [C.up]: T.up, [C.down]: T.down, [C.amb]: hex(T.edge.map(v => v + (255 - v) * 0.35)), [C.upSoft]: '#12402f', [C.downSoft]: '#4a1f2b', [C.ambSoft]: T.badge, [C.track]: T.badge, '#ffffff': hex(T.panel), '#b07a00': '#ffc95f',
       '#e9f6f0': '#12402f', '#0a6b4c': '#6ff0bb', '#fff4e0': '#4a3510', '#8a5300': '#ffd58a', '#fde9ec': '#4a1f2b', '#a3203a': '#ffa3ab', '#eef1f6': T.badge, '#44536a': T.textSoft };
@@ -66,12 +68,31 @@ export class Card {
     this.panel(...panel, 20);
     return T;
   }
+  // One of John's painted scenes over the whole card, darker behind the text at the top and bottom, with clear dark glass in the middle.
+  artScene(img, [x, y, w, h]) {
+    const T = this.T = artTheme(img), W = this.W, H = this.H, box = hex(T.panel);
+    this.swap = { [C.ink]: T.text, [C.ink2]: T.textSoft, [C.ink3]: '#dfe4ec', [C.line]: T.line, [C.up]: T.up, [C.down]: T.down, [C.amb]: '#a9d2ff', [C.upSoft]: '#12402f', [C.downSoft]: '#4a1f2b', [C.ambSoft]: T.badge, [C.track]: T.badge, '#ffffff': box, '#b07a00': '#ffc95f',
+      '#e9f6f0': '#12402f', '#0a6b4c': '#6ff0bb', '#0a5a41': '#6ff0bb', '#fff4e0': '#4a3510', '#8a5300': '#ffd58a', '#fde9ec': '#4a1f2b', '#a3203a': '#ffa3ab', '#eef1f6': T.badge, '#eef4fc': T.badge, '#44536a': T.textSoft };
+    cover(this.px, W, H, img);
+    const a = y * S, b = (y + h) * S;
+    for (let j = 0; j < H; j++) { const t = j / a, k = t < 0.92 ? 0.47 - 0.27 * t / 0.92 : t < 1.12 ? 0.2 * (1.12 - t) / 0.2 : j > b ? 0.47 * (j - b) / (H - b) : 0; if (k) for (let i = j * W, e = i + W; i < e; i++) this.blend(i, [0, 0, 0], k); }
+    this.calm(x, y, x + w, y + h);
+    const X = x * S, w2 = w * S, h2 = b - a, R = 20 * S, under = new Float32Array(w2 * h2 * 3);
+    for (let j = 0; j < h2; j++) for (let i = 0, o = ((a + j) * W + X) * 3; i < w2 * 3; i++) under[j * w2 * 3 + i] = this.px[o + i];
+    soften(under, w2, h2, 5, 3);
+    for (let j = 0; j < h2; j++) for (let i = 0; i < w2; i++) {
+      const d = Math.hypot(Math.max(R - i - 0.5, 0, i + 0.5 - (w2 - R)), Math.max(R - j - 0.5, 0, j + 0.5 - (h2 - R))) - R, inside = clamp(0.5 - d, 0, 1); if (!inside) continue;
+      const near = Math.min(i + 0.5, w2 - i - 0.5, j + 0.5, h2 - j - 0.5, d > -R ? -d : 1e9), rim = clamp(S - near + 0.5, 0, 1) * 0.32, o = (j * w2 + i) * 3, k = 1 - GLASS;
+      this.blend((a + j) * W + X + i, [0, 1, 2].map(c => { const v = under[o + c] * k; return v + (255 - v) * rim; }), inside);
+    }
+    return T;
+  }
   // Plain rows from one color to another, between two heights.
   fill(y0, y1, a, b, x0 = 0, from = y0) { const X0 = x0 * S, X1 = this.W - X0; for (let y = Math.max(0, Math.round(Math.min(from, y1) * S)); y < Math.min(this.H, Math.round(y1 * S)); y++) { const t = clamp((y / S - from) / (y1 - from || 1), 0, 1), c = [0, 1, 2].map(k => a[k] + (b[k] - a[k]) * t); for (let x = X0; x < X1; x++) { const o = (y * this.W + x) * 3, d = ((x * 7 + y * 13) % 5) / 5 - 0.4; this.px[o] = c[0] + d; this.px[o + 1] = c[1] + d; this.px[o + 2] = c[2] + d; } } }
   // Keeps the sky calm behind text, so it can be read on any landscape: large areas that are too light (or too dark) move toward the
   // sky's own color. It works on averages over small blocks, so windows, stars and edges stay sharp and nothing shows a box.
   calm(x0, y0, x1, y1) {
-    const night = this.T.night, want = night ? 0.12 : this.T.dark ? 0.25 : 0.44, to = night ? this.T.skyMid.map(v => v * 0.8) : [255, 255, 255], B = 24, F = 26 * S, X0 = x0 * S, Y0 = y0 * S, X1 = x1 * S, Y1 = y1 * S, nx = Math.ceil((X1 - X0) / B) + 1, ny = Math.ceil((Y1 - Y0) / B) + 1, A = new Float32Array(nx * ny);
+    const night = this.T.night, want = this.T.art ? 0.3 : night ? 0.12 : this.T.dark ? 0.25 : 0.44, to = night ? this.T.skyMid.map(v => v * 0.8) : [255, 255, 255], B = 24, F = 26 * S, X0 = x0 * S, Y0 = y0 * S, X1 = x1 * S, Y1 = y1 * S, nx = Math.ceil((X1 - X0) / B) + 1, ny = Math.ceil((Y1 - Y0) / B) + 1, A = new Float32Array(nx * ny);
     const q = v => (v / 255) ** 2.2, L = c => 0.2126 * q(c[0]) + 0.7152 * q(c[1]) + 0.0722 * q(c[2]), end = L(to);
     for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
       let r = 0, g = 0, b = 0, n = 0; for (let dy = -10; dy <= 10; dy += 5) for (let dx = -10; dx <= 10; dx += 5) { const px = clamp(X0 + i * B + dx, 0, this.W - 1), py = clamp(Y0 + j * B + dy, 0, this.H - 1), o = (py * this.W + px) * 3; r += this.px[o]; g += this.px[o + 1]; b += this.px[o + 2]; n++; }
@@ -179,6 +200,15 @@ export class Card {
       if (a) this.blend((Y + j) * this.W + X + i, [r / a, g / a, b / a], cover * a / ((x1 - x0) * (y1 - y0) * 255));
     }
   }
+  // A soft dark edge under light text, so it reads on any scene.
+  shadow(f, text, pen, top, spacing) {
+    const P = 14, gs = []; let q = pen, bottom = 0;
+    for (const ch of text) { const g = f.g[ch] || f.g['?']; gs.push([Math.round(q + g[1]), Math.round(top + g[2]), g]); bottom = Math.max(bottom, g[2] + g[4]); q += g[0] + spacing * S; }
+    const X = Math.floor(pen) - P, Y = Math.floor(top) - P, w = Math.ceil(q - pen) + P * 2 + 4, h = Math.ceil(bottom) + P * 2 + 2, m = new Float32Array(w * h);
+    for (const [gx, gy, [, , , gw, gh, off]] of gs) for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) { const k = (gy + j + 2 - Y) * w + gx + i - X; if (k >= 0 && k < m.length) m[k] = Math.max(m[k], GLYPHS[off + j * gw + i] / 255); }
+    soften(m, w, h, 3);
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const a = m[j * w + i], xx = X + i, yy = Y + j; if (a > 0.004 && xx >= 0 && xx < this.W && yy >= 0 && yy < this.H) this.blend(yy * this.W + xx, [0, 0, 0], Math.min(0.75, a * 1.15)); }
+  }
   // Text with its top at y (1× units). align: left, right, center.
   text(font, text, x, y, color, { spacing = 0, align = 'left', max = null } = {}) {
     const f = fonts()[font], c = rgb(this.tone(color));
@@ -186,6 +216,7 @@ export class Card {
     let w = this.measure(font, text, spacing);
     let pen = (align === 'right' ? x - w : align === 'center' ? x - w / 2 : x) * S;
     const top = (y + this.down) * S;
+    if (this.T?.art && c[0] + c[1] + c[2] > 380) this.shadow(f, text, pen, top, spacing);
     for (const ch of text) {
       const g = f.g[ch] || f.g['?'];
       const [adv, bx, by, gw, gh, off] = g;
@@ -243,9 +274,9 @@ function coinCard({ lane, at, state, pnl, percent, label, invested, entry, curre
   const c = new Card(SW, 700), L = 44, R = SW - 45, name = LANE[lane] || lane || 'Paper', T = c.scene(318, 103, [28, 318, SW - 56, 267]), col = pnl > 0.004 ? T.up : pnl < -0.004 ? T.down : T.textSoft;
   c.calm(16, 16, SW - 16, 306); if (!T.dark) c.calm(SW / 2 + 60, 594, SW - 12, 690);
   // the lane, what happened, and when
-  c.circle(73, 72, 29, T.dot); c.text('bold30', initial(name), 73, 54, '#fefefe', { align: 'center' });
+  c.circle(73, 72, 29, T.dot); c.text('bold30', initial(name), 73, 54, T.dotText || '#fefefe', { align: 'center' });
   c.text('bold22', name + ' lane', 118, 42, T.ink);
-  const cw = c.measure('bold16', state) + 20; c.rect(118, 74, cw, 28, 6, T.chip, { alpha: T.dark && !T.night ? 0.6 : 1 }); c.text('bold16', state, 128, 78, T.chipText);
+  if (T.art) c.text('bold16', state, 118, 76, T.ink); else { const cw = c.measure('bold16', state) + 20; c.rect(118, 74, cw, 28, 6, T.chip, { alpha: T.dark && !T.night ? 0.6 : 1 }); c.text('bold16', state, 128, 78, T.chipText); }
   const t = new Date(at), day = o => t.toLocaleString('en-US', { timeZone: 'America/New_York', ...o });
   c.text('sans16', day({ month: 'short', day: 'numeric', year: 'numeric' }), R, 46, T.soft, { align: 'right' }); c.text('sans16', day({ hour: 'numeric', minute: '2-digit' }) + ' ET', R, 78, T.soft, { align: 'right' });
   const cell = (k, y, l, v, color, a = T.soft, b = T.ink) => { const x = 28 + (SW - 56) / 6 * (2 * k + 1), max = (SW - 56) / 3 - 14; c.text('sans16', l, x, y, a, { align: 'center', max }); c.text('bold22', v, x, y + 25, color || b, { align: 'center', max }); };
