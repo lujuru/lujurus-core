@@ -65,7 +65,8 @@ function remember(to, coin, id) {
 }
 async function send(msg, png, filename, to = alertSettings().channelId, replace = null) {
   if (!token) throw new Error('DISCORD_TOKEN is not set on the server');
-  const old = msg.token ? await postOf(to, msg.token) : null;
+  // fresh: a trade John closed himself always gets its own new card, and the older post stays.
+  const old = msg.token && !msg.fresh ? await postOf(to, msg.token) : null;
   const fd = new FormData();
   // png: one picture, or a list for a report that needs several.
   const files = await drawn(png), name = k => asFile(files[k], k ? `${k + 1}-${filename}` : filename).name;
@@ -163,7 +164,7 @@ export function tradeJob(kind, posId, at = Date.now()) {
     const st = laneStats(p.lane), png = tradeCard(side, p, { at, logo: await coinLogo(p.chain, p.token), record: { wins: st.wins, trades: st.trades }, usd: f.usd || p.cost_usd, pnl, fill: f.fill_price, quote: f.quote_price, qty: f.qty, fraction: p.qty ? f.qty / p.qty : 0.5,
       reasonText: reasonText(f.reason || p.exit_reason || ''), setup: p.setup || d?.setup, score: p.score ?? d?.score, s: exitRules(p, settings()) });
     const alt = `Paper trade. ${side === 'buy' ? (p.conviction ? 'Conviction buy:' : 'Bought') : side === 'add' ? `Added ${money(f.usd)} to` : side === 'partial' ? 'Took profit on part of' : 'Sold'} ${coinName(p)}. Invested ${money(p.cost_usd)}.${side === 'sell' ? ` Result ${signed(pnl)}, ${reasonText(f.reason || p.exit_reason || '')}.` : ''}`;
-    return { msg: { ...coinBits(p.chain, p.token), alt, position: p.id }, png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
+    return { msg: { ...coinBits(p.chain, p.token), alt, position: p.id, fresh: side === 'sell' && p.exit_reason === 'CLOSED_BY_YOU' }, png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
   };
 }
 // The conviction channel (once called wins; John, Dec 31): only coins the bot believes in, from what it found out and from its own past

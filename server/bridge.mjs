@@ -15,6 +15,7 @@ import { posts } from './posts.mjs';
 import { startBackup, backups, reviewText } from './backup.mjs';
 import { audit, luck } from './audit.mjs';
 import { replaceToken } from './token.mjs';
+import { startFresh } from './fresh.mjs';
 import { startAlerts, alertStatus, saveAlerts, testAlert } from './alerts.mjs';
 
 export const DESK_BOTS = ['bridge', 'scanner', 'analyst', 'risk', 'executor', 'manager', 'brain', 'backup', 'alerts'];
@@ -27,6 +28,7 @@ export function startDesk(dataDir, { searchDiscord } = {}) {
   setInterval(() => me.beat(lastAsk && Date.now() - lastAsk < 10 * 60e3 ? `HQ connected · last asked ${Math.round((Date.now() - lastAsk) / 1000)} s ago` : 'Ready; HQ has not asked in a while'), 60e3).unref();
   startScanner(); startAnalyst({ searchDiscord }); startRisk(); startExecutor(); startManager(); startBrain(); startBackup(dataDir);
   try { startAlerts(); } catch (e) { console.error('alerts did not start', e); }
+  startFresh();
 }
 
 export function positionOut(p) {
@@ -128,7 +130,7 @@ export async function traderApi(method, pathname, query, body) {
     if (p === '/' || p === '') return [200, await overview()];
     if (p === '/positions') {
       const status = query.get('status') === 'closed' ? 'closed' : 'open', ln = query.get('lane');
-      const rows = db.prepare(`SELECT * FROM positions WHERE status = ? ${ln && LANES[ln] ? 'AND lane = ?' : ''} ORDER BY ${status === 'open' ? 'opened_at' : 'closed_at'} DESC LIMIT ?`)
+      const rows = db.prepare(`SELECT * FROM positions WHERE status = ? ${ln && LANES[ln] ? 'AND lane = ?' : "AND lane != 'before'"} ORDER BY ${status === 'open' ? 'opened_at' : 'closed_at'} DESC LIMIT ?`)
         .all(...[status, ...(ln && LANES[ln] ? [ln] : []), Math.min(500, +query.get('limit') || 200)]);
       return [200, { positions: rows.map(positionOut) }];
     }
