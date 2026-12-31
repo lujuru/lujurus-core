@@ -4,7 +4,7 @@
 import { db, kv, CHAINS, parse } from './desk.mjs';
 import { specOf } from './cards.mjs';
 
-const KEEP = 3000, CHANNELS = ['activity', 'wins', 'logs'];
+const KEEP = 3000, CHANNELS = ['activity', 'wins', 'logs', 'green'];
 export function table() { db.exec('CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, channel TEXT, title TEXT, text TEXT, cards TEXT, position INTEGER, chain TEXT, token TEXT); CREATE INDEX IF NOT EXISTS posts_at ON posts (channel, at)'); }
 export function savePost({ at = Date.now(), channel, title, text = '', cards = [], position = null, chain = null, token = null }) {
   table();

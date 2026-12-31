@@ -121,27 +121,20 @@ test('the wins channel gets closed trades with a profit, and nothing else', asyn
   assert.equal(card.to, '555'); assert.ok(card.png.length > 1000);
   for (const pnl of [-5, 0, 0.001, null]) assert.equal(winJob(add(pnl), Date.now()), null);
 });
-test('every buy the bot chose is a call in the wins channel, once per coin, in one plain sentence', async () => {
-  const { buyPing, winPing } = await import('../alerts.mjs');
-  const now = Date.now();
-  const add = (lane, token, setup = 't-good', cost = 40, sym = 'PSY') => +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, cost_usd, status, setup, score) VALUES (?,'solana',?,?,?,1,?,'open',?,78)").run(lane, token, sym, now, cost, setup).lastInsertRowid;
-  const a = add('main', 'P1'), text = id => buyPing(id, now, '77')?.content;
-  assert.deepEqual(buyPing(a, now, '77'), { ping: '77', content: '<@77> I bought PSY.' });
-  assert.equal(text(add('early', 'P1')), undefined, 'second lane, same coin');
-  assert.ok(text(add('runner', 'P6')) && text(add('main', 'P5', 't-good', 20)), 'any lane that chose the coin, any size');
-  assert.equal(text(add('random', 'P2')), undefined);
-  assert.ok(text(add('main', 'P2')), 'a Random buy does not hide a real one');
-  assert.equal(buyPing(a, now - 180e3, '77'), null);
-  assert.equal(buyPing(a, now, null), null);
-  assert.ok(!text(add('main', 'P3', 't-good', 40, '@everyone <@1>')).slice(5).includes('@'));
-  const { callJob } = await import('../alerts.mjs'); desk.kv.set('ping-user', '77');
-  db.prepare("INSERT INTO fills (position_id, at, side, fill_price, qty, usd, reason) VALUES (?,?,'buy',1,40,40,'x')").run(a, now);
-  const call = await callJob(a, now)(); assert.equal(call.to, '555'); assert.equal(call.msg.ping, '77'); assert.ok(call.png.length > 1000);
-  desk.kv.set('ping-user', null);
-  const close = (id, pnl) => { db.prepare("UPDATE positions SET status = 'closed', closed_at = ?, pnl_usd = ? WHERE id = ?").run(now, pnl, id); return winPing(id, now, '77'); };
-  assert.equal(close(a, 27.4).content, '<@77> I sold PSY for +$27.40.');
-  assert.ok(close(a, 0.4), 'a small win pings too'); assert.equal(close(a, 0.001), null); assert.equal(close(a, -30), null);
-  assert.ok(close(add('random', 'P9'), 50), 'every card in the wins channel pings');
+test('only a conviction buy pings, once per coin, in one plain sentence', async () => {
+  const { buyPing, callJob, winJob } = await import('../alerts.mjs'), now = Date.now();
+  const add = (lane, token, why = null, sym = 'PSY') => +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, cost_usd, first_usd, status, conviction) VALUES (?,'solana',?,?,?,1,100,100,'open',?)").run(lane, token, sym, now, why).lastInsertRowid;
+  const plain = add('main', 'P1'), a = add('momentum', 'P1', 'locked liquidity');
+  assert.equal(buyPing(plain, now, '77'), null, 'a normal buy never pings');
+  assert.deepEqual(buyPing(a, now, '77'), { ping: '77', content: '<@77> I bought PSY. Conviction buy: $100.00.' }, 'a normal buy before it does not hide it');
+  assert.equal(buyPing(add('runner', 'P1', 'x'), now, '77'), null, 'second lane, same coin');
+  assert.equal(buyPing(a, now - 180e3, '77'), null); assert.equal(buyPing(a, now, null), null);
+  assert.ok(!buyPing(add('main', 'P3', 'x', '@everyone <@1>'), now, '77').content.slice(5).includes('@'));
+  desk.kv.set('ping-user', '77');
+  for (const id of [plain, a]) db.prepare("INSERT INTO fills (position_id, at, side, fill_price, qty, usd, reason) VALUES (?,?,'buy',1,40,40,'x'), (?,?,'sell',2,40,80,'x')").run(id, now, id, now);
+  assert.equal(callJob(plain, now), null); const call = await callJob(a, now)(); assert.equal(call.to, '555'); assert.equal(call.msg.ping, '77'); assert.ok(call.png.length > 1000);
+  db.prepare("UPDATE positions SET status = 'closed', closed_at = ?, pnl_usd = 27.4 WHERE id = ?").run(now, a); const win = await winJob(a, now)();
+  assert.equal(win.msg.content, 'I sold PSY for +$27.40.'); assert.equal(win.msg.ping, undefined, 'a win is posted without a ping'); desk.kv.set('ping-user', null);
 });
 test('a card still waiting when the server restarts is sent afterwards, once', async () => {
   const { resume } = await import('../alerts.mjs'), at = Date.now(), real = globalThis.fetch, sent = [];
@@ -154,4 +147,18 @@ test('a card still waiting when the server restarts is sent afterwards, once', a
   try { assert.equal(resume(), 1); for (let i = 0; i < 60 && desk.kv.get('alert-pending', []).length; i++) await new Promise(r => setTimeout(r, 100)); }
   finally { globalThis.fetch = real; }
   assert.equal(sent.filter(t => /LOSTCARD/.test(t)).length, 1); assert.deepEqual(desk.kv.get('alert-pending'), []); assert.equal(resume(), 0);
+});
+test('the green channel gets a coin the moment it is in profit, once per step, and never a red one', async () => {
+  const { greenRound, greenJob } = await import('../alerts.mjs'); desk.kv.set('green', {}); db.exec("UPDATE positions SET status = 'closed' WHERE status = 'open'");
+  const add = (lane, price) => +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, last_price, qty, remaining, cost_usd, proceeds_usd, status) VALUES (?,'solana','G1','GRN',?,1,?,40,40,40,0,'open')").run(lane, Date.now(), price).lastInsertRowid;
+  const a = add('main', 0.95), set = (id, x) => db.prepare('UPDATE positions SET last_price = ? WHERE id = ?').run(x, id);
+  desk.kv.set('channel-jobs', { x: { done: 1, channels: { wins: '555' } } }); set(a, 1.1); assert.equal(greenRound(), 0, 'no channel yet');
+  desk.kv.set('channel-jobs', { x: { done: 1, channels: { wins: '555', green: '777' } } });
+  set(a, 0.95); assert.equal(greenRound(), 0, 'red'); set(a, 1.01); assert.equal(greenRound(), 1, 'just green'); assert.equal(greenRound(), 0, 'once');
+  set(a, 0.9); greenRound(); set(a, 1.05); assert.equal(greenRound(), 0, 'back and forth is one card'); set(a, 1.6); assert.equal(greenRound(), 1, 'a step up');
+  const b = add('runner', 1.55); assert.equal(greenRound(), 0, 'a second lane in the same coin adds nothing'); set(b, 2.1); assert.equal(greenRound(), 1);
+  db.prepare("INSERT INTO fills (position_id, at, side, fill_price, qty, usd, reason) VALUES (?,?,'sell',1.6,20,32,'TP1')").run(a, Date.now());
+  const c = await greenJob('partial', a, Date.now())(); assert.equal(c.to, '777'); assert.equal(c.msg.bar, 0x1fae6b); assert.ok(!c.msg.ping); assert.ok(c.png);
+  set(a, 0.5); assert.equal(greenJob('partial', a, Date.now()), null);
+  db.exec("UPDATE positions SET status = 'closed', pnl_usd = -3"); assert.equal(greenJob('sell', a, Date.now()), null); assert.equal(greenRound(), 0); assert.deepEqual(desk.kv.get('green'), {});
 });

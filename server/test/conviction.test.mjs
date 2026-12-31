@@ -11,7 +11,7 @@ const { check } = await import('../risk.mjs'); const { settle } = await import('
 const { tradeCard } = await import('../cards.mjs'); const { buyPing } = await import('../alerts.mjs'); const { buyEntry } = await import('../debrief.mjs');
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 kv.set('running', true);
-const good = { chain: 'solana', safety: 'clean', lpLocked: 100, holders: 900, top10: 15, ageMin: 300, buyShare: 0.6, run: 20, socials: 3 };
+const good = { chain: 'solana', safety: 'clean', lpLocked: 100, holders: 900, top10: 15, ageMin: 300, buyShare: 0.6, run: 20, socials: 3, devPct: 1, insiders: 0, news: 2 };
 const live = { txns: { h1: { buys: 60, sells: 40 } }, priceChange: { h1: 12 } };
 let n = 0;
 function decision(f = good, liq = 80e3) {
@@ -26,7 +26,7 @@ const pos = d => db.prepare('SELECT * FROM positions WHERE token = ? ORDER BY id
 test('a conviction coin gets $100, and any missing fact means a normal buy', () => {
   const s = settings(), d = decision(), c = conviction(d, good, s);
   assert.equal(c.ok, true, c.missing.join()); assert.equal(c.usd, 100);
-  for (const bad of [{ lpLocked: null }, { holders: 40 }, { safety: 'unknown' }, { ageMin: 20 }, { buyShare: 0.4 }, { run: 90 }, { socials: 0 }, { blocked: 'x' }, { top10: null }]) assert.equal(conviction(d, { ...good, ...bad }, s).usd, 0, JSON.stringify(bad));
+  for (const bad of [{ lpLocked: null }, { holders: 40 }, { safety: 'unknown' }, { ageMin: 20 }, { buyShare: 0.4 }, { run: 90 }, { socials: 0 }, { devPct: null }, { devPct: 9 }, { networkWallets: 12 }, { news: 0 }, { copies: 2, leader: false }, { blocked: 'x' }, { top10: null }]) assert.equal(conviction(d, { ...good, ...bad }, s).usd, 0, JSON.stringify(bad));
   assert.equal(conviction({ ...d, liq: 20e3 }, good, s).usd, 0); assert.equal(conviction(d, good, { ...s, convictionUsd: 0 }).ok, false);
   assert.equal(check('main', { ...d, big: 100 }, s)[2], 100); assert.equal(check('main', d, s)[2], 40);
   assert.equal(check('random', { ...d, big: 100 }, s)[2], 40, 'Random never gets a bigger bet');
@@ -75,4 +75,11 @@ test('the entry market cap belongs to the price it really paid', () => {
   assert.ok(Math.abs(p.entry_mcap / 400000 - p.entry_price) < 1e-9 && p.entry_mcap > 480000, String(p.entry_mcap));
   db.prepare('UPDATE positions SET entry_mcap = 400000 WHERE id = ?').run(p.id); assert.ok(desk.fixEntryCaps() >= 1);
   assert.ok(Math.abs(desk.db.prepare('SELECT entry_mcap m FROM positions WHERE id = ?').get(p.id).m - p.entry_mcap) < 1e-6, 'older trades are put right');
+});
+test('a coin is bought once: lanes share a signal, a later signal is refused', () => {
+  const s = settings(), d = decision(), later = { ...d, id: d.id + 9000 };
+  db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, closed_at, status, decision_id, cost_usd, pnl_usd) VALUES ('main','solana',?,'X',1,2,'closed',?,30,0)").run(d.token, d.id);
+  assert.equal(check('runner', d, s)[0], true, 'same signal'); assert.match(check('runner', later, s)[1], /already bought this coin once/); assert.equal(check('random', later, s)[0], false);
+  const r = decision(); db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, status, decision_id, cost_usd) VALUES ('random','solana',?,'X',1,'open',1,30)").run(r.token);
+  assert.equal(check('main', r, s)[0], true, 'a Random pick blocks nobody');
 });

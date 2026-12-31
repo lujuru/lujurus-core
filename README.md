@@ -16,8 +16,9 @@ Code for John's own server (Oracle Cloud Always Free: 4 Arm cores, 24 GB memory,
 
 ## Discord channels
 - `server/channels.mjs` makes categories and channels, and moves channels, with the bot's own token. Add a job to `JOBS` and push; the server runs it once within about 3 minutes. The bot's role needs Manage Channels.
-- `wins` gets a call the moment a lane buys a coin (once per coin, not for the Random lane), and a copy of every sale card where the whole trade closed with a profit. Every trade card goes to `activity` (the alert channel, once called hq). Reports, notices and the daily card go to `logs`.
-- Pings go to the server's owner (rules above `buyPing` in `server/alerts.mjs`): every call in `wins` ("I bought X.") and every card of a trade that closed with a profit.
+- `wins` gets a call the moment a lane makes a conviction buy (once per coin), and a copy of every sale card where the whole trade closed with a profit. Every trade card goes to `activity` (the alert channel, once called hq). Reports, notices and the daily card go to `logs`.
+- `green` holds only coins in profit (`greenRound` in `server/alerts.mjs`): a card the moment a coin goes into profit, at each step up, when profit is taken and when it closes with a profit. No pings.
+- Only conviction buys ping the server's owner (`buyPing` in `server/alerts.mjs`). Nothing else does.
 - New channels copy the alert channel's permissions.
 - It never deletes or renames. If a job cannot finish, it says why once in the alert channel and keeps trying.
 
@@ -43,6 +44,7 @@ Code for John's own server (Oracle Cloud Always Free: 4 Arm cores, 24 GB memory,
 - `unproven` in `server/analyst.mjs`: outside Solana, a coin with no holder data is not bought, and one without a proven
   liquidity lock must be a day old with 300 holders and $50k in the pool. Coins named after company stocks are refused.
 - `LANES` and `exitRules` in `server/desk.mjs`. Main, Early and Momentum use the exits in settings. `server/hold.mjs` judges every open coin every 5 minutes on pool, buyers, activity, safety and story, never on price. Strong coins (only kinds that held up before on their chain) skip the "went nowhere" limit, with the same stop loss; weak ones are sold once they lose money. It also turns the desk's own closed trades into score points (after 20 coins, at most 8 either way). Runner buys what Main buys and holds longer. Revival buys coins past Main's age limit (up to 60 days) when they wake up, and holds like Runner. Random is the control.
+- One buy per coin, ever (`check` in `server/risk.mjs`). Lanes may share one signal; a later signal for a coin the bot already bought is refused. Random's picks do not count.
 - No coin is too old. Past `maxAgeHours` it must be waking up (`wakingUp` in `server/desk.mjs`: a jump, or hours of building), and then every lane may buy it. Revival takes only these.
 - `server/life.mjs` counts 8 signs of life. Every coin needs 4, a blank one 6, and one under an hour old 7, with holders, a lock and a clean developer always among them.
 - `server/drawing.mjs` draws cards in a separate thread, right before they are sent, so a picture never holds up a command (Discord allows 3 seconds).

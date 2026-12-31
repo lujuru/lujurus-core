@@ -3,7 +3,7 @@
 // HQ or name it: the pictures say "Paper desk" and nothing else.
 import { bot, cards } from './bots.mjs';
 import { db, kv, settings, lane, laneStats, LANES, events, etDay, etParts, etDayStart, exitRules, parse } from './desk.mjs';
-import { barOf, tradeCard, dailyCard, signalCard, sheet, money, signed } from './cards.mjs';
+import { barOf, tradeCard, positionCard, dailyCard, signalCard, sheet, money, signed } from './cards.mjs';
 import { startAftermath } from './aftermath.mjs';
 import { startStudy, report } from './study.mjs';
 import { keep, backfill } from './posts.mjs';
@@ -13,6 +13,7 @@ import { drawn } from './drawing.mjs';
 import { reasonText } from './executor.mjs';
 import { coinLogo } from './lookup.mjs';
 import { updateCard } from './buying.mjs';
+import { positionOut } from './bridge.mjs';
 import { setUpChannels, channelId, ownerId } from './channels.mjs';
 
 const API = 'https://discord.com/api/v10';
@@ -30,7 +31,7 @@ export function saveAlerts(b) {
 let me = null, token = null, busy = false;
 const queue = [];
 
-// The only plain text is a ping (buyPing, winPing). Everything else is a picture card, with a side bar in that picture's color.
+// The only plain text is a ping (buyPing) and the one line above a win. Everything else is a picture card, with a side bar in that picture's color.
 // "Copy address" answers with a message that holds only the address, which is easy to copy on a phone.
 // Link buttons open the chart and the coin's page. Nothing links to HQ.
 export const copyButton = token => ({ type: 2, style: 1, label: 'Copy address', custom_id: 'copy:' + token });
@@ -45,7 +46,7 @@ async function send(msg, png, filename, to = alertSettings().channelId) {
   const fd = new FormData();
   // png: one picture, or a list for a report that needs several.
   const files = await drawn(png), name = k => asFile(files[k], k ? `${k + 1}-${filename}` : filename).name;
-  const embeds = files.length ? files.map((_, k) => ({ color: barOf(files[k]), image: { url: 'attachment://' + name(k) } })) : [msg.embed || {}];
+  const embeds = files.length ? files.map((_, k) => ({ color: msg.bar ?? barOf(files[k]), image: { url: 'attachment://' + name(k) } })) : [msg.embed || {}];
   fd.append('payload_json', JSON.stringify({ content: msg.content || '', embeds, components: msg.components || [], allowed_mentions: { parse: [], users: msg.ping ? [msg.ping] : [] }, attachments: files.map((_, k) => ({ id: k, filename: name(k), description: (msg.alts?.[k] ?? (k ? undefined : msg.alt))?.slice(0, 1000) })) }));
   files.forEach((f, k) => fd.append(`files[${k}]`, new Blob([f], { type: asFile(f, '').type }), name(k)));
   const r = await fetch(`${API}/channels/${to}/messages`, { method: 'POST', headers: { Authorization: 'Bot ' + token, 'User-Agent': 'DiscordBot (paper-desk, 1.0)' }, body: fd, signal: AbortSignal.timeout(15000) });
@@ -79,9 +80,9 @@ function event(e, a, only = null) {
   if (!e.ref) return;
   const ref = +e.ref;
   if (e.kind === 'buy' && a.buys) { add('card', buyJob(ref, e.at), true); add('call', callJob(ref, e.at), true); }   // the call goes ahead of the plain card: it is the one that pings
-  else if (e.kind === 'sell') { if (a.sells) add('card', tradeJob('sell', ref, e.at)); add('win', winJob(ref, e.at)); }
+  else if (e.kind === 'sell') { if (a.sells) add('card', tradeJob('sell', ref, e.at)); add('win', winJob(ref, e.at)); add('green', greenJob('sell', ref, e.at)); }
   else if (e.kind === 'add' && a.buys) add('card', tradeJob('add', ref, e.at));
-  else if (e.kind === 'partial' && a.partials) add('card', tradeJob('partial', ref, e.at));
+  else if (e.kind === 'partial') { if (a.partials) add('card', tradeJob('partial', ref, e.at)); add('green', greenJob('partial', ref, e.at)); }
   else if (e.kind === 'signal' && a.signals) add('card', signalJob(ref));
 }
 // After a restart: send what was still waiting, unless it is over an hour old.
@@ -98,7 +99,7 @@ async function pump() {
       try {
         const { msg, png, filename, to } = await job();
         // Also on the website (posts.mjs). A retry does not save it twice.
-        if (!job.kept) { job.kept = true; try { keep({ msg, png, filename }, !to ? 'activity' : to === channelId(kv, 'wins') ? 'wins' : to === channelId(kv, 'logs') ? 'logs' : 'activity'); } catch (e) { console.error('keeping a post', e.message); } }
+        if (!job.kept) { job.kept = true; try { keep({ msg, png, filename }, ['wins', 'logs', 'green'].find(n => to && to === channelId(kv, n)) || 'activity'); } catch (e) { console.error('keeping a post', e.message); } }
         await send(msg, png, filename, to); queue.shift(); settled(job); job.sent?.(); me?.done(`Sent ${filename}`); }
       catch (e) {
         if (e.wait || e.transient) {
@@ -137,21 +138,16 @@ export function tradeJob(kind, posId, at = Date.now()) {
     return { msg: { ...coinBits(p.chain, p.token), alt, position: p.id }, png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
   };
 }
-// Pings John in the wins channel. His rule (Dec 28): one plain sentence, "I bought X", nothing else. The card holds the details.
-//   Buy    every coin a lane chose to buy, once per coin.
-//   Sale   every whole trade that closed with a profit, any lane.
-// No buy call for the Random lane (a control group that buys without an opinion), and none once the news is over 2 minutes old.
+// Pings John in the wins channel, for conviction buys only (his rule, Dec 31: "ping me for those coins, nothing else").
+// Once per coin, one plain sentence, and none once the news is over 2 minutes old. The card holds the details.
+// Every other buy is only in activity. A trade that closed with a profit is still posted in wins, without a ping.
 const coinName = p => String(p.symbol || '').replace(/[^\p{L}\p{N} $._-]/gu, '').slice(0, 30) || 'a coin';
 const pingable = (p, at, user) => p && user && Date.now() - at <= 120e3;
 export function buyPing(posId, at, user = kv.get('ping-user', null)) {
   const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
-  if (!pingable(p, at, user) || p.lane === 'random') return null;
-  if (db.prepare("SELECT 1 FROM positions WHERE chain = ? AND token = ? AND lane != 'random' AND id < ? AND opened_at > ?").get(p.chain, p.token, p.id, p.opened_at - 30 * 60e3)) return null;
-  return { ping: user, content: `<@${user}> I bought ${coinName(p)}.${p.conviction ? ` Conviction buy: ${money(p.first_usd)}.` : ''}` };
-}
-export function winPing(posId, at, user = kv.get('ping-user', null)) {
-  const p = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
-  return pingable(p, at, user) && p.pnl_usd >= 0.005 ? { ping: user, content: `<@${user}> I sold ${coinName(p)} for ${signed(p.pnl_usd)}.` } : null;
+  if (!pingable(p, at, user) || !p.conviction) return null;
+  if (db.prepare("SELECT 1 FROM positions WHERE chain = ? AND token = ? AND conviction IS NOT NULL AND id < ? AND opened_at > ?").get(p.chain, p.token, p.id, p.opened_at - 30 * 60e3)) return null;
+  return { ping: user, content: `<@${user}> I bought ${coinName(p)}. Conviction buy: ${money(p.first_usd)}.` };
 }
 // The call goes to the wins channel. Until that channel exists, the ping goes with the card in the main one.
 const buyJob = (posId, at) => async () => {
@@ -164,11 +160,36 @@ export function callJob(posId, at) {
 }
 // The wins channel gets a second copy of the card when a whole trade closed with a profit, part-sales included.
 export function winJob(posId, at) {
-  const to = channelId(kv, 'wins'), p = to && db.prepare('SELECT pnl_usd FROM positions WHERE id = ?').get(posId);
+  const to = channelId(kv, 'wins'), p = to && db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
   return p && p.pnl_usd >= 0.005 ? async () => {
     const card = await tradeJob('sell', posId, at)();
-    return { ...card, to, msg: { ...card.msg, ...winPing(posId, at) } };
+    return { ...card, to, msg: { ...card.msg, content: `I sold ${coinName(p)} for ${signed(p.pnl_usd)}.` } };
   } : null;
+}
+
+// The green channel (John, Dec 31): only coins that are in profit. One card the moment a coin goes into profit, one at each
+// step further up, one when profit is taken, one when it closes with a profit. No pings.
+// Several lanes often hold the same coin: the one that is up the most stands for it. Dollars and % are what the card shows.
+const GREEN = 0x1fae6b, STEPS = [0, 25, 50, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 5000, 10000];
+export function greenRound() {
+  const to = channelId(kv, 'green'); if (!to) return 0;
+  const coins = new Map(), was = kv.get('green', {}), now = {}; let n = 0;
+  for (const p of db.prepare("SELECT * FROM positions WHERE status = 'open' AND last_price > 0").all().map(positionOut)) { const k = p.chain + ':' + p.token; coins.set(k, [...(coins.get(k) || []), p]); }
+  for (const [k, list] of coins) {
+    const best = list.reduce((a, b) => b.pnlPct > a.pnlPct ? b : a), up = best.pnl >= 0.005 ? STEPS.filter(x => best.pnlPct >= x).length : 0;
+    now[k] = was[k] || 0;
+    if (up <= now[k]) continue;
+    const job = async () => ({ to, png: positionCard(best, { logo: await coinLogo(best.chain, best.token), record: laneStats(best.lane) }), filename: `green-${best.id}.png`,
+      msg: { ...coinBits(best.chain, best.token), bar: GREEN, position: best.id, alt: `Paper trade, ${best.lane} lane. ${coinName(best)} is up ${signed(best.pnl)} (+${best.pnlPct.toFixed(1)}%), still open. Invested ${money(best.cost_usd)}.` } });
+    if (enqueue(job)) { now[k] = up; n++; }
+  }
+  if (JSON.stringify(now) !== JSON.stringify(was)) kv.set('green', now);
+  return n;
+}
+// Profit taken on part of a coin, or a whole trade closed with a profit.
+export function greenJob(kind, posId, at) {
+  const to = channelId(kv, 'green'), p = to && db.prepare('SELECT * FROM positions WHERE id = ?').get(posId);
+  return p && positionOut(p).pnl >= 0.005 ? async () => { const card = await tradeJob(kind, posId, at)(); return { ...card, to, msg: { ...card.msg, bar: GREEN } }; } : null;
 }
 
 // allTime: the whole run so far (balance change, open positions included) instead of today's closed trades.
@@ -263,11 +284,12 @@ export function startAlerts() {
     let last = kv.get('alert-last', 0);
     const rows = db.prepare("SELECT * FROM events WHERE id > ? AND kind IN ('buy','add','sell','partial','signal') ORDER BY id LIMIT 20").all(last);
     for (const e of rows) {
-      if (queue.length >= capacity - 1) break; // A buy or a win needs two places. Keep the cursor before unscheduled alerts.
+      if (queue.length >= capacity - 2) break; // A win needs three places. Keep the cursor before unscheduled alerts.
       last = e.id;
       event(e, a);
     }
     kv.set('alert-last', last);
+    if (tick % 3 === 0) greenRound();
     // Daily card once a day at the chosen Eastern-time hour.
     const dayKey = etDay();
     if (a.daily && etParts().h === a.dailyHour && kv.get('alert-daily', '') !== dayKey) { if (enqueue(asLog(dailyJob()))) kv.set('alert-daily', dayKey); }

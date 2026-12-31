@@ -43,6 +43,11 @@ export function check(laneId, d, s, filling = false) {
   if (L.open + pending.n >= maxOpen) return [false, `${L.open} open and ${pending.n} pending (max ${maxOpen})`];
   if (db.prepare("SELECT 1 FROM positions WHERE lane = ? AND chain = ? AND token = ? AND status = 'open'").get(laneId, d.chain, d.token)) return [false, 'already holds this coin'];
   if (!filling && db.prepare("SELECT 1 FROM orders WHERE lane = ? AND chain = ? AND token = ? AND status = 'pending'").get(laneId, d.chain, d.token)) return [false, 'an order for this coin is already waiting'];
+  // One buy per coin, ever (John, Dec 31). Lanes may share the same signal, but nobody comes back to a coin on a later one.
+  // Random's pick is not the bot's choice, so it does not block the others. Adding $30 as a coin climbs is not a new buy (conviction.mjs).
+  const signal = d.decision_id ?? d.id ?? 0, others = laneId === 'random' ? '' : "AND lane != 'random'";
+  if (db.prepare(`SELECT 1 FROM positions WHERE chain = ? AND token = ? AND COALESCE(decision_id, 0) != ? ${others}`).get(d.chain, d.token, signal)) return [false, 'the bot already bought this coin once'];
+  if (!filling && db.prepare(`SELECT 1 FROM orders WHERE chain = ? AND token = ? AND side = 'buy' AND status = 'pending' AND COALESCE(decision_id, 0) != ? ${others}`).get(d.chain, d.token, signal)) return [false, 'an order for this coin is already waiting'];
   const last = db.prepare("SELECT closed_at FROM positions WHERE lane = ? AND chain = ? AND token = ? AND status = 'closed' ORDER BY closed_at DESC LIMIT 1").get(laneId, d.chain, d.token);
   if (last && Date.now() - last.closed_at < s.cooldownHours * 3600e3) return [false, `sold this coin ${Math.round((Date.now() - last.closed_at) / 60e3)} min ago (cooldown ${s.cooldownHours} h)`];
   const day = db.prepare("SELECT COALESCE(SUM(pnl_usd),0) p FROM positions WHERE lane = ? AND status = 'closed' AND closed_at >= ?").get(laneId, today()).p;

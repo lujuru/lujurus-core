@@ -24,8 +24,9 @@ export function conviction(d, f, s) {
     [liq >= 50e3, 'at least $50k in the pool'],
     [f.ageMin >= 60, 'at least an hour old'],
     [f.buyShare >= 0.55, 'more buyers than sellers'],
-    [(f.run ?? 999) <= 50, 'not already run up'],
-    [f.news >= 1 || f.discord || f.takeover || f.socials >= 2 || (f.copies >= 1 && f.leader), 'a real story behind it'],
+    [(f.run ?? 999) <= 50, 'early: not already run up'],
+    [f.devPct != null && f.devPct <= 4 && !(f.insiders > 0) && !(f.networkWallets >= 4), 'a clean developer'],
+    [f.socials >= 1 && !(f.copies >= 1 && !f.leader) && (f.news >= 1 || f.discord || f.takeover || f.trending || (f.copies >= 1 && f.leader)), 'a real story behind it'],   // its own links, not a copy, and people talking about it
     [own >= 0 && held >= 0, 'no bad record for coins like it'],
   ];
   const missing = checks.filter(c => !c[0]).map(c => c[1]), ok = !missing.length, more = ok && own + held >= 4 && liq >= 100e3;
