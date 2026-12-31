@@ -1,7 +1,6 @@
 // Risk: reads every new decision from the Analyst and asks each lane "do you want this one?", then checks the
 // lane's limits before anything is bought. Approved ones become paper buy orders for the Executor.
-//   Limits per lane: open positions, one position per coin, a cooldown after selling a coin (no re-buying the
-//   same coin straight away), a daily loss limit that stops new buys for the rest of the day, and enough cash.
+//   Limits per lane: open positions, one buy per coin, ever,, a daily loss limit that stops new buys for the rest of the day, and enough cash.
 //   Size: your position % of the lane's equity, capped at your maximum dollars per position.
 import { sizeFor } from './sizing.mjs';
 import { conviction, MOST } from './conviction.mjs';
@@ -12,7 +11,7 @@ const ROUND = 10e3, FRESH = 3 * 60e3;
 let me = null;
 
 export function startRisk() {
-  me = bot('risk', { name: 'Risk', does: 'Decides which lanes may take each signal and how much to put in: position limits, cooldowns, a daily loss stop and cash checks.' });
+  me = bot('risk', { name: 'Risk', does: 'Decides which lanes may take each signal and how much to put in: position limits, one buy per coin, a daily loss stop and cash checks.' });
   setInterval(round, ROUND).unref();
 }
 
@@ -43,13 +42,8 @@ export function check(laneId, d, s, filling = false) {
   if (L.open + pending.n >= maxOpen) return [false, `${L.open} open and ${pending.n} pending (max ${maxOpen})`];
   if (db.prepare("SELECT 1 FROM positions WHERE lane = ? AND chain = ? AND token = ? AND status = 'open'").get(laneId, d.chain, d.token)) return [false, 'already holds this coin'];
   if (!filling && db.prepare("SELECT 1 FROM orders WHERE lane = ? AND chain = ? AND token = ? AND status = 'pending'").get(laneId, d.chain, d.token)) return [false, 'an order for this coin is already waiting'];
-  // One buy per coin, ever (John, Dec 31). Lanes may share the same signal, but nobody comes back to a coin on a later one.
-  // Random's pick is not the bot's choice, so it does not block the others. Adding $30 as a coin climbs is not a new buy (conviction.mjs).
-  const signal = d.decision_id ?? d.id ?? 0, others = laneId === 'random' ? '' : "AND lane != 'random'";
-  if (db.prepare(`SELECT 1 FROM positions WHERE chain = ? AND token = ? AND COALESCE(decision_id, 0) != ? ${others}`).get(d.chain, d.token, signal)) return [false, 'the bot already bought this coin once'];
-  if (!filling && db.prepare(`SELECT 1 FROM orders WHERE chain = ? AND token = ? AND side = 'buy' AND status = 'pending' AND COALESCE(decision_id, 0) != ? ${others}`).get(d.chain, d.token, signal)) return [false, 'an order for this coin is already waiting'];
-  const last = db.prepare("SELECT closed_at FROM positions WHERE lane = ? AND chain = ? AND token = ? AND status = 'closed' ORDER BY closed_at DESC LIMIT 1").get(laneId, d.chain, d.token);
-  if (last && Date.now() - last.closed_at < s.cooldownHours * 3600e3) return [false, `sold this coin ${Math.round((Date.now() - last.closed_at) / 60e3)} min ago (cooldown ${s.cooldownHours} h)`];
+  // One buy per coin, ever, for each part of the bot (John, Dec 31). Another lane may still buy it once. Adding $30 as a coin climbs is not a new buy.
+  if (db.prepare('SELECT 1 FROM positions WHERE lane = ? AND chain = ? AND token = ?').get(laneId, d.chain, d.token)) return [false, 'this lane already bought this coin once'];
   const day = db.prepare("SELECT COALESCE(SUM(pnl_usd),0) p FROM positions WHERE lane = ? AND status = 'closed' AND closed_at >= ?").get(laneId, today()).p;
   const unreal = db.prepare("SELECT COALESCE(SUM(remaining * COALESCE(last_price, entry_price) - (cost_usd - proceeds_usd)),0) u FROM positions WHERE lane = ? AND status = 'open'").get(laneId).u;
   if (day + Math.min(0, unreal) <= -L.start * s.dailyLossPct / 100) {

@@ -132,6 +132,25 @@ test('the conviction channel follows a conviction coin, winning or losing, and n
   db.prepare("INSERT INTO fills (position_id, at, side, fill_price, qty, usd, reason) VALUES (?,?,'sell',1.6,20,32,'TP1')").run(m, now); assert.equal((await followJob('partial', m, now)()).msg.content, 'I took profit on part of MOV.');
   assert.ok(said, 'the message was sent'); db.exec("UPDATE positions SET status = 'closed' WHERE status = 'open'");
 });
+test('one post per coin in a channel: later news changes that post, and the positions update replaces the last one', async () => {
+  const al = await import('../alerts.mjs'), now = Date.now(), real = globalThis.fetch, calls = []; let n = 100, gone = false;
+  desk.kv.set('coin-posts', {}); desk.kv.set('channel-jobs', { a: { channels: { wins: '555' } }, b: { channels: { conviction: '555' } } });
+  assert.equal(al.positionsRound(now), 0, 'never in conviction'); desk.kv.set('channel-jobs', { a: { channels: { wins: '555' } }, b: { channels: { conviction: '555' } }, c: { channels: { wins: '888' } } });
+  desk.kv.set('past-wins-sent', false); desk.kv.set('positions-sent', 0);
+  const id = +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, size_usd, qty, remaining, cost_usd, status, closed_at, proceeds_usd, pnl_usd) VALUES ('random','solana','ONE1','ONE',?,1,40,40,0,40,'closed',?,52,12)").run(now - 6e4, now).lastInsertRowid;
+  db.prepare("INSERT INTO fills (position_id, at, side, fill_price, qty, usd, reason) VALUES (?,?,'sell',1.3,40,52,'TP')").run(id, now);
+  const sell = () => db.prepare("INSERT INTO events (at, bot, kind, text, ref) VALUES (?, 'executor', 'sell', 'x', ?)").run(Date.now(), String(id)).lastInsertRowid;
+  globalThis.fetch = async (u, o = {}) => { const m = o.method || 'GET', p = String(u).split('/v10')[1]; if (!p) return new Response('{}'); if (m === 'GET') return Response.json(p.includes('/888/') ? [{ id: '7', components: [{ components: [{ custom_id: 'copy:OLD1' }] }] }] : []);
+    calls.push([m, p, o.body?.get ? JSON.parse(o.body.get('payload_json')).content : '']); if (m === 'PATCH' && gone) { gone = false; return Response.json({}, { status: 404 }); } return Response.json({ id: String(++n) }); };
+  process.env.DISCORD_TOKEN = 't'; const wait = async f => { for (let k = 0; k < 150 && !f(); k++) await new Promise(r => setTimeout(r, 100)); assert.ok(f(), JSON.stringify(calls)); };
+  try {
+    const wins = () => calls.filter(c => c[1].includes('/888/') && /ONE/.test(c[2])), again = async k => { const e = Number(sell()); desk.kv.set('alert-last', e); desk.kv.set('alert-pending', [{ key: e + 'win', id: e, at: Date.now() }]); al.resume(); await wait(() => wins().length === k); };
+    await again(1); await again(2); gone = true; await again(4);
+    assert.deepEqual(wins().map(c => c[0]), ['POST', 'PATCH', 'PATCH', 'POST'], 'changed in place; a deleted one is posted again'); assert.ok(desk.kv.get('coin-posts')['888'].OLD1, 'older posts are found');
+    al.positionsRound(now); assert.equal(al.positionsRound(now + 6e4), 0, 'every half hour'); al.positionsRound(now + 31 * 6e4);
+    await wait(() => calls.some(c => c[0] === 'DELETE')); assert.equal(calls.filter(c => c[0] === 'DELETE').length, 1);
+  } finally { globalThis.fetch = real; delete process.env.DISCORD_TOKEN; }
+});
 test('only a conviction buy pings, once per coin, in one plain sentence', async () => {
   const { buyPing, callJob, followJob } = await import('../alerts.mjs'), now = Date.now();
   const add = (lane, token, why = null, sym = 'PSY') => +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, cost_usd, first_usd, status, conviction) VALUES (?,'solana',?,?,?,1,100,100,'open',?)").run(lane, token, sym, now, why).lastInsertRowid;

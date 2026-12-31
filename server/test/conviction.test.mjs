@@ -76,10 +76,10 @@ test('the entry market cap belongs to the price it really paid', () => {
   db.prepare('UPDATE positions SET entry_mcap = 400000 WHERE id = ?').run(p.id); assert.ok(desk.fixEntryCaps() >= 1);
   assert.ok(Math.abs(desk.db.prepare('SELECT entry_mcap m FROM positions WHERE id = ?').get(p.id).m - p.entry_mcap) < 1e-6, 'older trades are put right');
 });
-test('a coin is bought once: lanes share a signal, a later signal is refused', () => {
+test('each part of the bot buys a coin once, ever', () => {
   const s = settings(), d = decision(), later = { ...d, id: d.id + 9000 };
   db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, closed_at, status, decision_id, cost_usd, pnl_usd) VALUES ('main','solana',?,'X',1,2,'closed',?,30,0)").run(d.token, d.id);
-  assert.equal(check('runner', d, s)[0], true, 'same signal'); assert.match(check('runner', later, s)[1], /already bought this coin once/); assert.equal(check('random', later, s)[0], false);
+  assert.match(check('main', later, s)[1], /already bought this coin once/, 'long after it was sold'); assert.equal(check('runner', later, s)[0], true, 'another part of the bot may'); assert.equal(check('random', later, s)[0], true);
   const r = decision(); db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, status, decision_id, cost_usd) VALUES ('random','solana',?,'X',1,'open',1,30)").run(r.token);
   assert.equal(check('main', r, s)[0], true, 'a Random pick blocks nobody');
 });

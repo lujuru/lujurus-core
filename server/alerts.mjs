@@ -15,6 +15,7 @@ import { coinLogo } from './lookup.mjs';
 import { updateCard } from './buying.mjs';
 import { positionOut } from './bridge.mjs';
 import { provenItself } from './conviction.mjs';
+import { positionsCard, pastWins } from './wins.mjs';
 import { setUpChannels, channelId, ownerId } from './channels.mjs';
 
 const API = 'https://discord.com/api/v10';
@@ -42,15 +43,37 @@ function coinBits(chain, token) {
   if (chain === 'solana' && /pump$/i.test(token)) btn.push({ type: 2, style: 5, label: 'pump.fun', url: `https://pump.fun/coin/${token}` });
   return { chain, token, components: [{ type: 1, components: btn }] };
 }
-async function send(msg, png, filename, to = alertSettings().channelId) {
+// One post per coin in each channel (John, Dec 31: "never post the same coin twice anywhere"). The first card about a coin is a message;
+// everything after that changes that same message, which rings no bell. kv coin-posts: channel -> coin address -> message id.
+// The first time, it reads what is already in the channel: the address is in the Copy button of every coin card.
+const SEEN = 'coin-posts', coinKey = t => /^0x/i.test(t) ? t.toLowerCase() : t;
+const discord = (method, path, body) => fetch(API + path, { method, headers: { Authorization: 'Bot ' + token, 'User-Agent': 'DiscordBot (paper-desk, 1.0)' }, body, signal: AbortSignal.timeout(15000) });
+async function postOf(to, coin) {
+  const all = kv.get(SEEN, {});
+  if (!all[to]) {
+    const r = await discord('GET', `/channels/${to}/messages?limit=100`); if (r.status === 429 || r.status >= 500) throw Object.assign(new Error('Discord temporarily unavailable'), { transient: true });
+    const list = r.ok ? await r.json().catch(() => []) : [], map = {};
+    for (const m of (Array.isArray(list) ? list : []).reverse()) for (const b of (m.components || []).flatMap(x => x.components || [])) if (String(b.custom_id).startsWith('copy:')) map[coinKey(b.custom_id.slice(5))] = m.id;   // the newest one counts
+    all[to] = map; kv.set(SEEN, all);
+  }
+  return all[to][coinKey(coin)] || null;
+}
+function remember(to, coin, id) {
+  const all = kv.get(SEEN, {}), map = all[to] ||= {}; delete map[coinKey(coin)]; if (id) map[coinKey(coin)] = id;
+  for (const k of Object.keys(map).slice(0, -1500)) delete map[k];
+  kv.set(SEEN, all);
+}
+async function send(msg, png, filename, to = alertSettings().channelId, replace = null) {
   if (!token) throw new Error('DISCORD_TOKEN is not set on the server');
+  const old = msg.token ? await postOf(to, msg.token) : null;
   const fd = new FormData();
   // png: one picture, or a list for a report that needs several.
   const files = await drawn(png), name = k => asFile(files[k], k ? `${k + 1}-${filename}` : filename).name;
   const embeds = files.length ? files.map((_, k) => ({ color: msg.bar ?? barOf(files[k]), image: { url: 'attachment://' + name(k) } })) : [msg.embed || {}];
   fd.append('payload_json', JSON.stringify({ content: msg.content || '', embeds, components: msg.components || [], allowed_mentions: { parse: [], users: msg.ping ? [msg.ping] : [] }, attachments: files.map((_, k) => ({ id: k, filename: name(k), description: (msg.alts?.[k] ?? (k ? undefined : msg.alt))?.slice(0, 1000) })) }));
   files.forEach((f, k) => fd.append(`files[${k}]`, new Blob([f], { type: asFile(f, '').type }), name(k)));
-  const r = await fetch(`${API}/channels/${to}/messages`, { method: 'POST', headers: { Authorization: 'Bot ' + token, 'User-Agent': 'DiscordBot (paper-desk, 1.0)' }, body: fd, signal: AbortSignal.timeout(15000) });
+  const r = await discord(old ? 'PATCH' : 'POST', `/channels/${to}/messages${old ? '/' + old : ''}`, fd);
+  if (old && r.status === 404) { remember(to, msg.token, null); return send(msg, png, filename, to, replace); }   // John deleted it: a new one
   if (r.status === 429) { const j = await r.json().catch(() => ({})); const e = new Error('Discord asked to wait'); e.wait = (j.retry_after || 5) * 1000; throw e; }
   if (r.status >= 500) throw Object.assign(new Error('Discord temporarily unavailable'), { transient: true });
   if (!r.ok) {
@@ -60,6 +83,10 @@ async function send(msg, png, filename, to = alertSettings().channelId) {
     if (r.status === 401) throw new Error('Discord refused the bot token (401).');
     throw new Error(`Discord said ${r.status}${j.message ? ': ' + j.message : ''}`);
   }
+  const id = (await r.json().catch(() => ({}))).id;
+  if (msg.token && id && !old) remember(to, msg.token, id);
+  // A repeating update takes the place of the one before it, so the channel holds only the newest.
+  if (replace && id) { const before = kv.get('replace-' + replace, null); kv.set('replace-' + replace, { to, id }); if (before?.id && before.to === to) await discord('DELETE', `/channels/${to}/messages/${before.id}`).catch(() => {}); }
   kv.set('alert-sent', { at: Date.now(), what: filename });
   kv.set('alert-error', null);
 }
@@ -81,7 +108,7 @@ function event(e, a, only = null) {
   if (!e.ref) return;
   const ref = +e.ref;
   if (e.kind === 'buy' && a.buys) { add('card', buyJob(ref, e.at), true); add('call', callJob(ref, e.at), true); }   // the call goes ahead of the plain card: it is the one that pings
-  else if (e.kind === 'sell') { if (a.sells) add('card', tradeJob('sell', ref, e.at)); add('follow', followJob('sell', ref, e.at)); add('green', greenJob('sell', ref, e.at)); }
+  else if (e.kind === 'sell') { if (a.sells) add('card', tradeJob('sell', ref, e.at)); add('follow', followJob('sell', ref, e.at)); add('win', winJob(ref, e.at)); add('green', greenJob('sell', ref, e.at)); }
   else if (e.kind === 'add') { if (a.buys) add('card', tradeJob('add', ref, e.at)); add('follow', followJob('add', ref, e.at)); }
   else if (e.kind === 'partial') { if (a.partials) add('card', tradeJob('partial', ref, e.at)); add('follow', followJob('partial', ref, e.at)); add('green', greenJob('partial', ref, e.at)); }
   else if (e.kind === 'signal' && a.signals) add('card', signalJob(ref));
@@ -98,10 +125,10 @@ async function pump() {
     while (queue.length) {
       const job = queue[0];
       try {
-        const { msg, png, filename, to } = await job();
+        const { msg, png, filename, to, replace } = await job();
         // Also on the website (posts.mjs). A retry does not save it twice.
-        if (!job.kept) { job.kept = true; try { keep({ msg, png, filename }, ['conviction', 'logs', 'green'].find(n => to && to === channelId(kv, n)) || 'activity'); } catch (e) { console.error('keeping a post', e.message); } }
-        await send(msg, png, filename, to); queue.shift(); settled(job); job.sent?.(); me?.done(`Sent ${filename}`); }
+        if (!job.kept && !replace) { job.kept = true; try { keep({ msg, png, filename }, ['conviction', 'wins', 'logs', 'green'].find(n => to && to === channelId(kv, n)) || 'activity'); } catch (e) { console.error('keeping a post', e.message); } }
+        await send(msg, png, filename, to, replace); queue.shift(); settled(job); job.sent?.(); me?.done(`Sent ${filename}`); }
       catch (e) {
         if (e.wait || e.transient) {
           job.retries = (job.retries || 0) + 1;
@@ -169,6 +196,20 @@ export function followJob(kind, posId, at) {
     const card = await tradeJob(kind, posId, at)(), n = coinName(p);
     return { ...card, to, msg: { ...card.msg, content: kind === 'sell' ? `I sold ${n} for ${signed(p.pnl_usd)}.` : kind === 'add' ? `I added money to ${n}.` : `I took profit on part of ${n}.` } };
   } : null;
+}
+// The wins channel: every trade that closed with a profit, whichever part of the bot made it. No pings.
+const winsTo = () => { const to = channelId(kv, 'wins'); return to && to !== channelId(kv, 'conviction') ? to : null; };   // until it is made, the old one is conviction
+export function winJob(posId, at) {
+  const to = winsTo(), p = to && row(posId);
+  return p && p.pnl_usd >= 0.005 ? async () => { const card = await tradeJob('sell', posId, at)(); return { ...card, to, msg: { ...card.msg, content: `I sold ${coinName(p)} for ${signed(p.pnl_usd)}.` } }; } : null;
+}
+// The open positions each half hour, and once a list of the wins from before this channel.
+export function positionsRound(now = Date.now()) {
+  const to = winsTo(); if (!to) return 0;
+  if (!kv.get('past-wins-sent', false)) { const w = pastWins(); if (!w) kv.set('past-wins-sent', true); else if (enqueue(async () => ({ to, png: w.files, filename: 'wins.png', msg: { alt: w.alt } }))) kv.set('past-wins-sent', true); }
+  if (now - kv.get('positions-sent', 0) < 30 * 60e3) return 0;
+  const c = positionsCard(now), ok = enqueue(async () => ({ to, png: c.files, filename: 'positions.png', msg: { alt: c.alt }, replace: 'positions' })); if (ok) kv.set('positions-sent', now);
+  return ok ? 1 : 0;
 }
 export function moveRound() {
   const to = channelId(kv, 'conviction'); if (!to) return 0;
@@ -303,13 +344,14 @@ export function startAlerts() {
     let last = kv.get('alert-last', 0);
     const rows = db.prepare("SELECT * FROM events WHERE id > ? AND kind IN ('buy','add','sell','partial','signal') ORDER BY id LIMIT 20").all(last);
     for (const e of rows) {
-      if (queue.length >= capacity - 2) break; // A sale can need three places. Keep the cursor before unscheduled alerts.
+      if (queue.length >= capacity - 3) break; // A sale can need four places. Keep the cursor before unscheduled alerts.
       last = e.id;
       event(e, a);
     }
     kv.set('alert-last', last);
     if (tick % 3 === 0) greenRound();
     if (tick % 15 === 0) moveRound();
+    if (tick % 30 === 0) positionsRound();
     // Daily card once a day at the chosen Eastern-time hour.
     const dayKey = etDay();
     if (a.daily && etParts().h === a.dailyHour && kv.get('alert-daily', '') !== dayKey) { if (enqueue(asLog(dailyJob()))) kv.set('alert-daily', dayKey); }

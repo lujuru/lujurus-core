@@ -15,6 +15,7 @@ export const JOBS = [
   { id: '2026-12-28-activity-logs', category: 'TradeBot', move: [], create: ['logs'], rename: { hq: 'activity' } },   // trades stay in activity; reports and notices go to logs
   { id: '2026-12-31-green', category: 'TradeBot', move: [], create: ['green'] },   // only coins that are in profit (greenRound in alerts.mjs)
   { id: '2026-12-31-conviction', category: 'TradeBot', move: [], create: [], rename: { wins: 'conviction' } },   // only coins the bot believes in, winning or losing
+  { id: '2026-12-31-wins-again', category: 'TradeBot', move: [], create: ['wins'] },   // every win, and the open positions each half hour
 ];
 
 const same = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
@@ -67,8 +68,8 @@ export async function runJob(job, { token, alertId, request }) {
   return made;
 }
 
-// The id of a channel a finished job made, or null.
-export const channelId = (kv, name) => Object.values(kv.get('channel-jobs', {})).map(j => j.channels?.[name]).find(Boolean) || null;
+// The id of a channel a finished job made, or null. The newest job counts: the first wins channel is now called conviction.
+export const channelId = (kv, name) => Object.values(kv.get('channel-jobs', {})).map(j => j.channels?.[name]).reverse().find(Boolean) || null;
 
 // Retries every 10 minutes until a job works, and says once in the alert channel why it has not.
 export async function setUpChannels({ kv, token, alertId, notice, jobs = JOBS, request }) {

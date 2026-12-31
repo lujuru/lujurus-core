@@ -16,6 +16,8 @@ Code for John's own server (Oracle Cloud Always Free: 4 Arm cores, 24 GB memory,
 
 ## Discord channels
 - `server/channels.mjs` makes categories and channels, and moves channels, with the bot's own token. Add a job to `JOBS` and push; the server runs it once within about 3 minutes. The bot's role needs Manage Channels.
+- Each coin has one post per channel. Later news changes that post in place (`send` in `server/alerts.mjs`), so nothing is posted twice.
+- `wins` (new on Dec 31) gets every trade that closed with a profit, and the open positions every 30 minutes; the new update replaces the last one (`server/wins.mjs`).
 - `conviction` (once called wins) holds only conviction plays, winning or losing: the buy, with a ping and once per coin, then money added, profit taken and the sale. A normal or random buy that proves itself later (`provenItself` in `server/conviction.mjs`) is moved over with a ping that says so. Every trade card goes to `activity` (the alert channel, once called hq). Reports, notices and the daily card go to `logs`.
 - `green` holds only coins in profit (`greenRound` in `server/alerts.mjs`): a card the moment a coin goes into profit, at each step up, when profit is taken and when it closes with a profit. No pings.
 - Only conviction buys ping the server's owner (`buyPing` in `server/alerts.mjs`). Nothing else does.
