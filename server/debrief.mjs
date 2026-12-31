@@ -67,7 +67,7 @@ export function buyEntry(rows) {
     ['Why', only ? 'Picked at random, to compare the bot with luck.' : why.length ? cap(list(why.slice(0, 4))) + `. Score ${Math.round(d?.score ?? p.score ?? 0)} of 100.` : `Score ${Math.round(d?.score ?? p.score ?? 0)} of 100.`],
     ['Worries', bad.length ? cap(list(bad.slice(0, 3).map(x => x.text))) + '.' : 'None of the usual warning signs.'],
     ...(p.conviction ? [['Conviction buy', `${money(p.first_usd)} instead of the normal size, because it has ${list(p.conviction.split(', ').slice(0, 6))}. A best guess, not proven yet.`]] : []),
-    ['Plan', `Out at −${settings().stopLossPct}%, or at once if the liquidity drops.${only || !(settings().addUsd > 0) ? '' : ` If it climbs, add ${money(settings().addUsd)} at each +${settings().addStepPct}% and raise the stop.`}`]], signs: bad.map(x => x.id) };
+    ['Plan', `Out at −${settings().stopLossPct}%, or at once if the liquidity drops.${only || !(settings().addUsd > 0) ? '' : ` If it climbs, add ${money(p.conviction ? Math.max(settings().addUsd, Math.round((p.first_usd || 0) * 0.3)) : settings().addUsd)} at each +${settings().addStepPct}% and raise the stop.`}`]], signs: bad.map(x => x.id) };
 }
 /* ---------- when it sells ---------- */
 export function sellEntry(rows, now = Date.now()) {

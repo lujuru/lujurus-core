@@ -11,7 +11,7 @@ import { drawn } from './drawing.mjs';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { db, kv, settings, laneStats, LANES, pairs, CHAINS, wakingUp, etStamp, parse } from './desk.mjs';
-import { barOf, positionCard, coinLabel, sheet, colors as C, sinceText, signed, pct, short, money } from './cards.mjs';
+import { barOf, positionCard, coinLabel, sheet, colors as C, sinceText, signed, pct, short, money, coins } from './cards.mjs';
 import { positionOut, DESK_BOTS } from './bridge.mjs';
 import { bot, cards } from './bots.mjs';
 import { buying, buyingBlocks, buyingText } from './buying.mjs';
@@ -62,10 +62,23 @@ export function positionsMessage(id = null, logo = null) {
   if (!p) return say('No open paper positions', 'The bot buys when a coin passes every check.');
   const shown = open.slice(0, MENU), list = open.slice(0, 10), rows = [];
   if (shown.length > 1 || (shown.length && shown[0].id !== p.id)) rows.push(row({ type: 3, custom_id: 'pos-pick', placeholder: 'Show another position', options: shown.map(x => ({ label: clip(x.symbol || 'coin', 90), value: String(x.id), description: clip(profit(x), 100), default: x.id === p.id })) }));
-  rows.push(row(...(p.decision_id ? [button('Why it bought', 'why:' + p.id, 1)] : []), copyButton(p.token), button('Refresh', 'pos:' + p.id), dex(p)));
+  rows.push(row(...(p.decision_id ? [button('Why it bought', 'why:' + p.id, 1)] : []), copyButton(p.token), button('History', 'hist:' + p.id), button('Refresh', 'pos:' + p.id), dex(p)));
   const all = open.length > 1 ? sheet({ kicker: 'Paper desk', title: `${open.length} open positions`, side: signed(open.reduce((n, x) => n + x.pnl, 0)), sideColor: tone(open.reduce((n, x) => n + x.pnl, 0)), foot: 'Simulated paper trades', blocks: [
     { rows: list.map(x => [coinLabel(x), profit(x), tone(x.pnl)]) }, open.length > list.length && { text: `and ${open.length - list.length} more in the menu${open.length > MENU ? ' and on the site' : ''}`, font: 'sans16' }] }) : [];
   return { files: [positionCard(p, { logo, record: laneStats(p.lane) }), all].flat(), alt: `${p.symbol}: ${profit(p)}. ${open.length} open.`, components: rows };
+}
+
+// Every buy and sell of one position, newest first, like Fomo's transactions list.
+export function historyMessage(posId) {
+  const r = db.prepare('SELECT * FROM positions WHERE id = ?').get(posId); if (!r) return say('That position is gone');
+  const p = positionOut(r), open = p.status === 'open', fills = db.prepare('SELECT * FROM fills WHERE position_id = ? ORDER BY at DESC, id DESC').all(p.id), name = coinLabel(p);
+  const cap = x => p.entry_mcap > 0 && p.entry_price > 0 && x > 0 ? short(p.entry_mcap * x / p.entry_price) + ' MC' : x > 0 ? '$' + x.toPrecision(4) : 'unknown price';
+  const when = t => { const d = new Date(t), z = o => d.toLocaleString('en-US', { timeZone: 'America/New_York', ...o }); return `${z({ month: 'short', day: 'numeric' })} at ${z({ hour: 'numeric', minute: '2-digit' })}`; };
+  const trades = fills.slice(0, 25).map(f => ({ side: f.side, usd: f.usd, when: when(f.at), note: `${coins(f.qty)} at ${cap(f.fill_price)}` }));
+  return { files: sheet({ kicker: 'Paper desk · history', title: name, side: signed(p.pnl), sideColor: tone(p.pnl), sub: `${open ? 'Still open' : 'Sold'} · ${pct(p.pnlPct)}. Times are Eastern.`, foot: 'Simulated paper trades', blocks: [
+    { facts: [[open ? 'Worth now' : 'Got back', money(open ? p.value + p.proceeds_usd : p.proceeds_usd)], ['Invested', money(p.cost_usd)], ['Avg. entry', cap(p.entry_price)], [open ? 'Coins held' : 'Coins bought', coins(open ? p.remaining : p.qty)]] },
+    { head: `Transactions (${fills.length})` }, trades.length ? { trades } : { text: 'No saved transactions for this one.', font: 'sans16' }] }),
+    alt: clip(`${p.symbol}: ${fills.length} transactions. ${trades.map(t => `${t.side === 'buy' ? 'Buy' : 'Sell'} ${money(t.usd)}, ${t.when}, ${t.note}`).join('; ')}`, 1000), components: [row(copyButton(p.token), dex(p))] };
 }
 
 export function whyMessage(posId) {
@@ -195,6 +208,7 @@ export function answer(i, owner = kv.get('ping-user', null)) {
     if (what === 'bot') return change(() => botsMessage(id));
     if (what === 'sold') return change(soldMessage);
     if (what === 'why') return post(() => whyMessage(+id));
+    if (what === 'hist') return post(() => historyMessage(+(id || pick)));
   }
   return no('That button or command is no longer in use.');
 }

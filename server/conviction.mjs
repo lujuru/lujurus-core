@@ -1,14 +1,14 @@
 // Bigger bets on the best coins, and adding to coins that keep going up (John, Dec 28). Paper money only.
-//   Conviction buy   starts at $100 instead of about $30, or $150 when the desk's own results also favor this kind of coin.
-//                    Every check below must pass. One missing fact means a normal buy.
-//   Adding           each time a coin is another 15% above the last buy, put in $30 more, at most 3 times, before profit is taken.
+//   Conviction buy   around $250 (John, Dec 31: "good amounts of money", no set number). From about $190 to $375: more for a deep
+//                    pool and for a kind of coin its own results favor. Every check below must pass, or it is a normal buy.
+//   Adding           each time a coin is another 15% above the last buy, put in $30 more (a conviction play: 30% of its first buy), at most 3 times, before profit is taken.
 //                    The stop moves up with every add, so the planned loss stays about what the first buy risked.
 // This is a best guess. No past result shows yet that these coins do better, so the diary keeps conviction trades apart.
 import { db, kv, lane, etDayStart, parse } from './desk.mjs';
 import { holdPoints } from './study.mjs';
 import { fromTrades } from './hold.mjs';
 
-export const MOST = 250;   // dollars in one coin, whatever the settings say
+export const MOST = 700;   // dollars in one coin, whatever the settings say
 const features = id => id ? parse(db.prepare('SELECT features FROM decisions WHERE id = ?').get(id)?.features, {}) : {};
 
 // d: the decision. Returns { ok, usd, why: [], missing: [] }.
@@ -29,8 +29,8 @@ export function conviction(d, f, s) {
     [f.socials >= 1 && !(f.copies >= 1 && !f.leader) && (f.news >= 1 || f.discord || f.takeover || f.trending || (f.copies >= 1 && f.leader)), 'a real story behind it'],   // its own links, not a copy, and people talking about it
     [own >= 0 && held >= 0, 'no bad record for coins like it'],
   ];
-  const missing = checks.filter(c => !c[0]).map(c => c[1]), ok = !missing.length, more = ok && own + held >= 4 && liq >= 100e3;
-  return { ok, usd: ok ? Math.min(MOST, s.convictionUsd * (more ? 1.5 : 1)) : 0, why: checks.filter(c => c[0]).map(c => c[1]), missing };
+  const missing = checks.filter(c => !c[0]).map(c => c[1]), ok = !missing.length, much = Math.max(0.75, Math.min(1.5, 1 + (own + held) / 20 + (liq >= 200e3 ? 0.2 : liq >= 100e3 ? 0.1 : -0.15)));
+  return { ok, usd: ok ? Math.min(MOST, Math.round(s.convictionUsd * much / 5) * 5) : 0, why: checks.filter(c => c[0]).map(c => c[1]), missing };
 }
 
 // A coin that was not a conviction buy: has it earned that name since? It must be clearly up, still look healthy to the Manager's
@@ -67,6 +67,7 @@ export function addMore(p, price, liq, d, s, now = Date.now()) {
   if (f.blocked || (newer && f.safety !== 'clean')) return no('a newer check found a problem');
   if (kv.get('daystop-' + p.lane) === etDayStart()) return no('daily loss limit reached');
   const L = lane(p.lane, s), wait = db.prepare("SELECT COALESCE(SUM(usd),0) n FROM orders WHERE lane = ? AND side = 'buy' AND status = 'pending'").get(p.lane).n;
-  const usd = Math.floor(Math.min(s.addUsd, liq * 0.01, L.cash - wait, Math.min(MOST, L.equity * 0.25) - p.cost_usd) * 100) / 100;
+  const step = p.conviction ? Math.max(s.addUsd, Math.round((p.first_usd || 0) * 0.3)) : s.addUsd;
+  const usd = Math.floor(Math.min(step, liq * 0.01, L.cash - wait, Math.min(MOST, L.equity * 0.25) - p.cost_usd) * 100) / 100;
   return usd >= Math.min(10, s.addUsd) ? [usd, `up another ${Math.round((price / last.quote_price - 1) * 100)}% with buyers ahead`] : no('no room left for this coin');
 }

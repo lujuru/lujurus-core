@@ -25,7 +25,7 @@ test('shows the newest position, every other one in the menu, and the same profi
   assert.deepEqual(rows[0].components[0].options.map(o => [o.value, o.default]), [[String(b), true], [String(a), false]]);
   const hq = positionOut(db.prepare('SELECT * FROM positions WHERE id = ?').get(a));
   assert.equal(rows[0].components[0].options[1].description, `+$${hq.pnl.toFixed(2)} (+${hq.pnlPct.toFixed(1)}%)`);
-  assert.deepEqual(c.positionsMessage(a).components[1].components.map(x => x.custom_id || x.url), ['why:' + a, 'copy:T', 'pos:' + a, 'https://dexscreener.com/solana/T']);
+  assert.deepEqual(c.positionsMessage(a).components[1].components.map(x => x.custom_id || x.url), ['why:' + a, 'copy:T', 'hist:' + a, 'pos:' + a, 'https://dexscreener.com/solana/T']);
   db.prepare("UPDATE positions SET status='closed', closed_at=?, pnl_usd=5, exit_reason='TRAILING_STOP', remaining=0, proceeds_usd=45.70 WHERE id=?").run(now, a);
   assert.ok(c.positionsMessage(a).files[0], 'a position that closed since still opens');
 });
@@ -132,4 +132,12 @@ test('every answer also works the way the server runs it, with cards drawn in th
     for (const [k, m] of Object.entries(all)) { const out = await drawn(m.files); assert.ok(out.length >= 1 && out.every(isJpeg), k); }
     assert.equal((await drawn(all.positions.files)).length, 2);
   } finally { drawInBackground(false); }
+});
+
+test('History lists every buy and sell of a position, newest first', async () => {
+  const id = add('Peccy'); db.prepare('DELETE FROM fills WHERE position_id = ?').run(id);
+  const f = (at, side, usd, qty, x) => db.prepare("INSERT INTO fills (position_id, at, side, usd, qty, fill_price, quote_price) VALUES (?,?,?,?,?,?,?)").run(id, at, side, usd, qty, x, x);
+  f(Date.UTC(2026, 11, 26, 16, 30), 'buy', 199.05, 11100, 0.00002839); f(Date.UTC(2026, 11, 27, 17, 9), 'sell', 64.2, 3600, 0.00005678);
+  const m = c.historyMessage(id); assert.ok(m.files.length); assert.match(m.alt, /2 transactions\. Sell \$64\.20, Dec 27 at 12:09\sPM, 3\.6K at \$58\.4k MC; Buy \$199\.05, Dec 26 at 11:30\sAM, 11\.1K at \$29\.2k MC/);
+  assert.equal(c.answer({ type: 3, data: { custom_id: 'hist', values: [String(id)] }, member: { user: { id: '77' } } }, '77').now.type, 5); assert.match(c.historyMessage(999999).alt, /gone/);
 });

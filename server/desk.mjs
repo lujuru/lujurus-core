@@ -25,13 +25,13 @@ export const DEFAULTS = {
   maxRunPct: 140,            // how far above its 60-minute low a coin may already be
   stopLossPct: 15, tp1Pct: 35, tp1SellPct: 50, trailPct: 35, timeStopMin: 2880, maxHoldHours: 720,
   adaptiveSizing: true, minScore: 62, requireChart: true, requireSafety: true, cooldownHours: 12, dailyLossPct: 12,
-  convictionUsd: 100, addUsd: 30, addStepPct: 15, maxAdds: 3,   // conviction.mjs
+  convictionUsd: 250, addUsd: 30, addStepPct: 15, maxAdds: 3,   // conviction.mjs
   feePct: 1, slipPct: 0.5, learning: true, benchLosers: true,
   lanes: { main: true },
 };
 // What each setting may be. Anything else sent to the desk is ignored.
 const RULES = {
-  convictionUsd: [0, 250], addUsd: [0, 100], addStepPct: [5, 100], maxAdds: [0, 5],
+  convictionUsd: [0, 500], addUsd: [0, 100], addStepPct: [5, 100], maxAdds: [0, 5],
   startBalance: [100, 1e6], positionPct: [0.5, 25], maxPositionUsd: [1, 250], maxOpen: [1, 20],
   minLiquidity: [1000, 1e7], minMcap: [1000, 1e9], maxMcap: [1e4, 1e11], minAgeMin: [0, 1440], maxAgeHours: [1, 24 * 90],
   maxRunPct: [10, 2000], stopLossPct: [3, 60], tp1Pct: [5, 500], tp1SellPct: [10, 100], trailPct: [3, 60],
@@ -113,6 +113,8 @@ export function openDesk(dataDir) {
     kv.set('ethereum-on', true);
   }
   if (!kv.get('one-bot', false)) oneBot(dataDir);
+  // Dec 31: more money in the coins it believes in. A saved 100 is the old default, not a choice.
+  if (!kv.get('conviction-250', false)) { const s = kv.get('settings', null); if (s?.convictionUsd === 100) kv.set('settings', { ...s, convictionUsd: 250 }); kv.set('conviction-250', true); }
   return db;
 }
 

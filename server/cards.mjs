@@ -387,7 +387,7 @@ function drawSignal(d, steps) {
 /* ---------- sheets: every other message, in HQ's report layout ----------
    640 wide, so text stays readable on a phone. A long sheet becomes several pictures, because Discord shrinks tall ones.
    Blocks: { head } { text, color, font } { list } { facts: [[label, value, color]] } { rows: [[left, right, color, note]] }
-   { steps: [{ state, name, text }] } { bars: [[value or null]] } { report: { logo, score, name, label, rug } } { rule } */
+   { steps: [{ state, name, text }] } { bars: [[value or null]] } { trades: [{ side, usd, when, note }] } { report: { logo, score, name, label, rug } } { rule } */
 const PAGE = 560, ART = 158;   // the open landscape above a sheet's text
 const TONE = { ok: C.up, fail: C.down, warn: '#b07a00', wait: '#b07a00' };
 const RUG = { pass: ['#e9f6f0', '#0a6b4c'], caution: ['#fff4e0', '#8a5300'], fail: ['#fde9ec', '#a3203a'], unverified: ['#eef1f6', '#44536a'] };
@@ -424,6 +424,13 @@ function pieces(b) {
       n.forEach((t, i) => c.text('sans16', t, x, y + 32 + i * 22, C.ink2));
     } };
   });
+  // Buys and sells, laid out like Fomo's transactions list (John's screenshot, Dec 31).
+  if (b.trades) return b.trades.map(t => ({ h: 62, draw: (c, y) => {
+    const buy = t.side === 'buy', col = buy ? C.up : C.down, w = c.measure('bold16', buy ? 'Buy' : 'Sell') + 18;
+    c.rect(IN, y, w, 28, 7, col, { alpha: 0.2 }); c.text('bold16', buy ? 'Buy' : 'Sell', IN + 9, y + 3, col);
+    c.text('bold22', (buy ? '+' : '−') + money(t.usd), IN + IW, y - 1, C.ink, { align: 'right' });
+    c.text('sans16', t.when, IN, y + 32, C.ink2); c.text('sans16', t.note, IN + IW, y + 32, C.ink2, { align: 'right', max: IW - 190 });
+  } }));
   if (b.steps) return b.steps.map((s, i) => {
     const L = wrap('sans16', s.text || '--', IW - 40, 4), col = TONE[s.state] || C.ink3;
     const h = 28 + L.length * 22 + 14;

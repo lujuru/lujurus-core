@@ -22,17 +22,19 @@ function order(laneId, d, usd, big = null) {
   const r = db.prepare("INSERT INTO orders (at, lane, side, decision_id, chain, token, pair, symbol, name, usd, reason, big, conviction) VALUES (?, ?, 'buy', ?, 'solana', ?, 'P', ?, ?, ?, 'test', ?, ?)").run(Date.now(), laneId, d.id, d.token, d.symbol, d.name, usd, big, big ? 'locked liquidity, more buyers than sellers' : null);
   return db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(r.lastInsertRowid));
 }
+const pos0 = (d, usd) => { const id = 9000 + ++n; db.prepare("INSERT INTO fills (position_id, at, side, quote_price) VALUES (?, ?, 'buy', 1)").run(id, Date.now() - 6e5); return { id, lane: 'main', chain: 'solana', token: d.token, decision_id: d.id, cost_usd: usd, first_usd: usd, entry_liq: 80e3 }; };
 const pos = d => db.prepare('SELECT * FROM positions WHERE token = ? ORDER BY id DESC').get(d.token);
-test('a conviction coin gets $100, and any missing fact means a normal buy', () => {
-  const s = settings(), d = decision(), c = conviction(d, good, s);
-  assert.equal(c.ok, true, c.missing.join()); assert.equal(c.usd, 100);
+test('a conviction coin gets around $250, more when it is stronger, and any missing fact means a normal buy', () => {
+  kv.set('start-main', 6000); const s = settings(), d = decision(), c = conviction(d, good, s);
+  assert.equal(c.ok, true, c.missing.join()); assert.ok(c.usd >= 200 && c.usd < 250, String(c.usd)); assert.ok(conviction({ ...d, liq: 250e3 }, good, s).usd >= 300);
+  assert.equal(addMore({ ...pos0(d, 250), conviction: 'x' }, 1.2, 80e3, live, s)[0], 75); assert.equal(addMore(pos0(d, 80), 1.2, 80e3, live, s)[0], 30, 'a normal buy adds the usual');
   for (const bad of [{ lpLocked: null }, { holders: 40 }, { safety: 'unknown' }, { ageMin: 20 }, { buyShare: 0.4 }, { run: 90 }, { socials: 0 }, { devPct: null }, { devPct: 9 }, { networkWallets: 12 }, { news: 0 }, { copies: 2, leader: false }, { blocked: 'x' }, { top10: null }]) assert.equal(conviction(d, { ...good, ...bad }, s).usd, 0, JSON.stringify(bad));
   assert.equal(conviction({ ...d, liq: 20e3 }, good, s).usd, 0); assert.equal(conviction(d, good, { ...s, convictionUsd: 0 }).ok, false);
-  assert.equal(check('main', { ...d, big: 100 }, s)[2], 100); assert.equal(check('main', d, s)[2], 40);
-  assert.equal(check('main', { ...d, big: 100, liq: 6000 }, s)[2], 60, 'never more than 1% of the pool');
+  assert.equal(check('main', { ...d, big: 100 }, s)[2], 100); assert.equal(check('main', d, s)[2], 80);
+  assert.equal(check('main', { ...d, big: 100, liq: 9000 }, s)[2], 90, 'never more than 1% of the pool');
 });
 test('it buys, adds three times on the way up, never risks more than the first buy, and the money adds up', () => {
-  const s = settings(), d = decision(), start = lane('main', s).cash;
+  kv.set('start-main', 6000); const s = settings(), d = decision(), start = lane('main', s).cash;
   assert.equal(settle(order('main', d, 100, 100), 1, 80e3), true);
   let p = pos(d); assert.equal(p.cost_usd, 100); assert.equal(p.first_usd, 100); assert.ok(p.conviction);
   kv.set('ping-user', '9'); assert.match(buyPing(p.id, Date.now()).content, /I bought C\d+\. Conviction buy: \$100\.00\.$/); assert.match(JSON.stringify(buyEntry([p]).lines), /not proven yet/);

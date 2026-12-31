@@ -14,6 +14,7 @@ export function positionsCard(now = Date.now()) {
   const L = lane('main', s), sub = `Balance ${money(L.equity)}, started with ${money(L.start)}. Paper money.`;
   const rows = coins.slice(0, 15).map(c => [coinLabel(c.L[0]), `${signed(c.pnl)} (${pct(c.cost ? c.pnl / c.cost * 100 : 0)})`, tint(c.pnl), `${money(c.cost)} in · held ${sinceText(now - Math.min(...c.L.map(p => p.opened_at)))}${c.old ? ' · old price' : ''}`]);
   return { files: sheet({ kicker: 'Open positions', title, side: coins.length ? signed(all) : null, sideColor: tint(all), sub, at: now, foot: 'New update every hour', blocks: [rows.length && { rows }, coins.length > 15 && { text: `And ${coins.length - 15} more.` }].filter(Boolean) }),
+    components: coins.length ? [{ type: 1, components: [{ type: 3, custom_id: 'hist', placeholder: 'See when I bought', options: coins.slice(0, 25).map(c => ({ label: String(c.L[0].symbol || 'coin').slice(0, 90), value: String(c.L[0].id), description: `${money(c.cost)} in` })) }] }] : [],
     alt: `${title}${coins.length ? `, ${signed(all)}` : ''}. ${sub} ${rows.map(r => `${r[0]} ${r[1]}`).join('; ')}` };
 }
 // Every coin with a trade closed in profit so far, once each, biggest first. Only the winning trades are added up.

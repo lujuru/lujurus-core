@@ -37,8 +37,9 @@ const queue = [];
 // "Copy address" answers with a message that holds only the address, which is easy to copy on a phone.
 // Link buttons open the chart and the coin's page. Nothing links to HQ.
 export const copyButton = token => ({ type: 2, style: 1, label: 'Copy address', custom_id: 'copy:' + token });
-function coinBits(chain, token) {
-  const btn = [copyButton(token), { type: 2, style: 5, label: 'Chart', url: `https://dexscreener.com/${chain}/${token}` }];
+// position: adds a History button with every buy and sell of that trade (historyMessage in commands.mjs).
+function coinBits(chain, token, position = null) {
+  const btn = [copyButton(token), ...(position ? [{ type: 2, style: 2, label: 'History', custom_id: 'hist:' + position }] : []), { type: 2, style: 5, label: 'Chart', url: `https://dexscreener.com/${chain}/${token}` }];
   if (chain === 'solana') btn.push({ type: 2, style: 5, label: 'Solscan', url: `https://solscan.io/token/${token}` });
   if (chain === 'solana' && /pump$/i.test(token)) btn.push({ type: 2, style: 5, label: 'pump.fun', url: `https://pump.fun/coin/${token}` });
   return { chain, token, components: [{ type: 1, components: btn }] };
@@ -164,7 +165,7 @@ export function tradeJob(kind, posId, at = Date.now()) {
     const st = laneStats(p.lane), png = tradeCard(side, p, { at, logo: await coinLogo(p.chain, p.token), record: { wins: st.wins, trades: st.trades }, usd: f.usd || p.cost_usd, pnl, fill: f.fill_price, quote: f.quote_price, qty: f.qty, fraction: p.qty ? f.qty / p.qty : 0.5,
       reasonText: reasonText(f.reason || p.exit_reason || ''), setup: p.setup || d?.setup, score: p.score ?? d?.score, s: exitRules(p, settings()) });
     const alt = `Paper trade. ${side === 'buy' ? (p.conviction ? 'Conviction buy:' : 'Bought') : side === 'add' ? `Added ${money(f.usd)} to` : side === 'partial' ? 'Took profit on part of' : 'Sold'} ${coinName(p)}. Invested ${money(p.cost_usd)}.${side === 'sell' ? ` Result ${signed(pnl)}, ${reasonText(f.reason || p.exit_reason || '')}.` : ''}`;
-    return { msg: { ...coinBits(p.chain, p.token), alt, position: p.id, fresh: side === 'sell' && p.exit_reason === 'CLOSED_BY_YOU' }, png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
+    return { msg: { ...coinBits(p.chain, p.token, p.id), alt, position: p.id, fresh: side === 'sell' && p.exit_reason === 'CLOSED_BY_YOU' }, png, filename: `${side}-${(p.symbol || 'coin').replace(/[^\w-]/g, '').slice(0, 20) || 'coin'}-${p.id}.png` };
   };
 }
 // The conviction channel (once called wins; John, Dec 31): only coins the bot believes in, from what it found out and from its own past
@@ -203,7 +204,7 @@ export function positionsRound(now = Date.now()) {
   const to = channelId(kv, 'green'); if (!to) return 0;
   if (!kv.get('past-wins-green', false)) { const w = pastWins(); if (!w || enqueue(async () => ({ to, png: w.files, filename: 'wins.png', msg: { alt: w.alt } }))) kv.set('past-wins-green', true); }
   if (now - kv.get('positions-sent', 0) < 3600e3) return 0;
-  const c = positionsCard(now), ok = enqueue(async () => ({ to, png: c.files, filename: 'positions.png', msg: { alt: c.alt }, replace: 'positions' })); if (ok) kv.set('positions-sent', now);
+  const c = positionsCard(now), ok = enqueue(async () => ({ to, png: c.files, filename: 'positions.png', msg: { alt: c.alt, components: c.components }, replace: 'positions' })); if (ok) kv.set('positions-sent', now);
   return ok ? 1 : 0;
 }
 export function moveRound() {
@@ -215,7 +216,7 @@ export function moveRound() {
     const r = provenItself(p, settings()); if (!r.ok) continue;
     const text = `${coinName(p)} was ${p.was_lane === 'random' ? 'bought randomly' : 'a normal buy'}. Now I think it's a conviction play: up ${p.pnlPct.toFixed(0)}%, ${r.why}.`;
     const job = async () => ({ to, png: positionCard(p, { logo: await coinLogo(p.chain, p.token), record: laneStats(p.lane) }), filename: `conviction-${p.id}.png`,
-      msg: { ...coinBits(p.chain, p.token), ...pinged(kv.get('ping-user', null), text), position: p.id, alt: `Paper trade. ${coinName(p)} is up ${signed(p.pnl)} (+${p.pnlPct.toFixed(1)}%), still open. Invested ${money(p.cost_usd)}.` } });
+      msg: { ...coinBits(p.chain, p.token, p.id), ...pinged(kv.get('ping-user', null), text), position: p.id, alt: `Paper trade. ${coinName(p)} is up ${signed(p.pnl)} (+${p.pnlPct.toFixed(1)}%), still open. Invested ${money(p.cost_usd)}.` } });
     if (enqueue(job)) { now[k] = { id: p.id, at: Date.now() }; n++; }
   }
   if (JSON.stringify(now) !== JSON.stringify(was)) kv.set('moved-over', now);
@@ -235,7 +236,7 @@ export function greenRound() {
     now[k] = was[k] || 0;
     if (up <= now[k]) continue;
     const job = async () => ({ to, png: positionCard(best, { logo: await coinLogo(best.chain, best.token), record: laneStats(best.lane) }), filename: `green-${best.id}.png`,
-      msg: { ...coinBits(best.chain, best.token), bar: GREEN, position: best.id, alt: `Paper trade. ${coinName(best)} is up ${signed(best.pnl)} (+${best.pnlPct.toFixed(1)}%), still open. Invested ${money(best.cost_usd)}.` } });
+      msg: { ...coinBits(best.chain, best.token, best.id), bar: GREEN, position: best.id, alt: `Paper trade. ${coinName(best)} is up ${signed(best.pnl)} (+${best.pnlPct.toFixed(1)}%), still open. Invested ${money(best.cost_usd)}.` } });
     if (enqueue(job)) { now[k] = up; n++; }
   }
   if (JSON.stringify(now) !== JSON.stringify(was)) kv.set('green', now);
