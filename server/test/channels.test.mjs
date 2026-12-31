@@ -50,8 +50,8 @@ test('makes the wins channel in the same category, then names it conviction', as
   const wins = ch.filter(c => c.name === 'conviction');
   assert.equal(ch.filter(c => c.type === 4).length, 2); assert.equal(wins.length, 1);
   assert.equal(wins[0].parent_id, '101'); assert.deepEqual(wins[0].permission_overwrites, who);
-  assert.equal(channelId(s.kv, 'conviction'), wins[0].id); assert.equal(channelId(s.kv, 'wins'), ch.find(c => c.name === 'wins').id); assert.notEqual(channelId(s.kv, 'wins'), wins[0].id, 'a new wins channel');
-  assert.deepEqual(ch.filter(c => c.parent_id === '101').map(c => c.name), ['activity', 'conviction', 'bot-commands', 'logs', 'green', 'wins']);
+  assert.equal(channelId(s.kv, 'conviction'), wins[0].id); assert.ok(!ch.some(c => c.name === 'wins'), 'wins are in green');
+  assert.deepEqual(ch.filter(c => c.parent_id === '101').map(c => c.name), ['activity', 'conviction', 'bot-commands', 'logs', 'green']);
   // John renamed it himself first: nothing to do, and the bot finds it.
   const ch2 = [...base(), { id: '7', type: 4, name: 'TradeBot' }, { id: '8', type: 0, name: 'Conviction', parent_id: '7' }], s2 = setup(ch2); assert.equal(await s2.run(ALL.filter(j => j.id.endsWith('-conviction'))), true); assert.equal(s2.calls.length, 0); assert.equal(channelId(s2.kv, 'conviction'), '8');
 });

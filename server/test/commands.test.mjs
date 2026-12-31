@@ -24,14 +24,14 @@ test('shows the newest position, every other one in the menu, and the same profi
   assert.match(m.alt, /2 open/); assert.equal(m.files.length, 2); assert.ok(m.files.every(f => f.length > 5000));
   assert.deepEqual(rows[0].components[0].options.map(o => [o.value, o.default]), [[String(b), true], [String(a), false]]);
   const hq = positionOut(db.prepare('SELECT * FROM positions WHERE id = ?').get(a));
-  assert.equal(rows[0].components[0].options[1].description, `+$${hq.pnl.toFixed(2)} (+${hq.pnlPct.toFixed(1)}%) · Random`);
+  assert.equal(rows[0].components[0].options[1].description, `+$${hq.pnl.toFixed(2)} (+${hq.pnlPct.toFixed(1)}%)`);
   assert.deepEqual(c.positionsMessage(a).components[1].components.map(x => x.custom_id || x.url), ['why:' + a, 'copy:T', 'pos:' + a, 'https://dexscreener.com/solana/T']);
   db.prepare("UPDATE positions SET status='closed', closed_at=?, pnl_usd=5, exit_reason='TRAILING_STOP', remaining=0, proceeds_usd=45.70 WHERE id=?").run(now, a);
   assert.ok(c.positionsMessage(a).files[0], 'a position that closed since still opens');
 });
 test('a menu never passes 25 positions', () => { for (let i = 0; i < 30; i++) add('C' + i); assert.equal(c.positionsMessage().components[0].components[0].options.length, 25); });
 test('Why it bought has every step on public cards, however long the text is', () => {
-  const m = c.whyMessage(add('Peccy')); assert.match(m.alt, /at random.*DOG/); for (const n of names) assert.ok(m.alt.includes(n + ': '));
+  const pid = add('Peccy'); db.prepare("UPDATE positions SET was_lane = 'random' WHERE id = ?").run(pid); const m = c.whyMessage(pid); assert.match(m.alt, /at random.*DOG/); for (const n of names) assert.ok(m.alt.includes(n + ': '));
   assert.ok(m.files.length >= 1 && m.files.length <= 4); assert.equal(m.embeds, undefined);
   const urls = m.components.flatMap(r => r.components).map(x => x.url).filter(Boolean); assert.ok(urls.includes('https://example.com/a') && !urls.some(u => /javascript/.test(u)));
   assert.ok(c.whyMessage(add('L', { dec: dec('word '.repeat(900)) })).files.length <= 10); assert.match(c.whyMessage(99999).alt, /No saved/);

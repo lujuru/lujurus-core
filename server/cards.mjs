@@ -247,7 +247,7 @@ export const pct = (n, d = 1) => n == null || !isFinite(n) ? '--' : (n >= 0 ? '+
 export const short = n => n == null || !isFinite(n) ? '--' : n >= 1e9 ? '$' + (n / 1e9).toFixed(2) + 'B' : n >= 1e6 ? '$' + (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? '$' + (n / 1e3).toFixed(n >= 1e5 ? 0 : 1) + 'k' : '$' + n.toFixed(0);
 const dur = ms => { const m = Math.round(ms / 60e3); return m < 60 ? m + 'm' : m < 1440 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : Math.floor(m / 1440) + 'd ' + Math.floor(m % 1440 / 60) + 'h'; };
 const stamp = t => new Date(t).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).toUpperCase() + ' ET';
-const LANE = { main: 'Main', runner: 'Runner', revival: 'Revival', early: 'Early', momentum: 'Momentum', random: 'Random' };
+const LANE = { main: 'Trade bot', runner: 'Runner', revival: 'Revival', early: 'Early', momentum: 'Momentum', random: 'Random' };
 
 const SW = 640, IN = 36, IW = SW - IN * 2;   // phone-friendly cards: width, margin, inner width
 function frame(w, h, lane, at, label) {
@@ -257,7 +257,7 @@ function frame(w, h, lane, at, label) {
   c.rect(L, 40, bw, 28, 14, C.paper);
   c.text(F, 'PAPER', L + 11, w < 900 ? 45 : 47, C.paperInk, { spacing: 1.6 });
   let x = L + bw + 16;
-  if (lane) { c.circle(x + 4, 54, 4.5, C.lane[lane] || C.ink3); x += 16; x += c.text(F, (LANE[lane] || lane).toUpperCase() + (w < 900 ? '' : ' LANE'), x, w < 900 ? 45 : 47, C.ink2, { spacing: 1.6 }) + 14; }
+  if (lane) { c.circle(x + 4, 54, 4.5, C.lane[lane] || C.ink3); x += 16; x += c.text(F, (LANE[lane] || lane).toUpperCase() , x, w < 900 ? 45 : 47, C.ink2, { spacing: 1.6 }) + 14; }
   if (label) c.text(F, label.toUpperCase(), x, w < 900 ? 45 : 47, C.ink3, { spacing: 1.6 });
   c.text(F, stamp(at), w - L, w < 900 ? 45 : 47, C.ink3, { spacing: 1, align: 'right' });
   return c;
@@ -265,8 +265,8 @@ function frame(w, h, lane, at, label) {
 function footer(c, text) { const L = c.w < 900 ? IN : 44; c.text('mono11', text.toUpperCase(), L, c.h - 52, C.ink3, { spacing: 1, max: c.w - L * 2 }); }
 
 /* ---------- the cards ---------- */
-// Coin cards: John's own design (his two sample pictures, Dec 28), light and dark. The lane and six facts sit on the sky, a glass
-// panel holds the coin, its profit and Invested / Avg. entry / Current, and the bottom landscape says PAPER and the lane's win rate.
+// Coin cards: John's own design (his two sample pictures, Dec 28), light and dark. The bot and six facts sit on the sky, a glass
+// panel holds the coin, its profit and Invested / Avg. entry / Current, and the bottom landscape says PAPER and the win rate.
 export const coins = n => n == null || !isFinite(n) ? '--' : n >= 1e9 ? +(n / 1e9).toPrecision(4) + 'B' : n >= 1e6 ? +(n / 1e6).toPrecision(4) + 'M' : n >= 1e3 ? +(n / 1e3).toPrecision(4) + 'K' : String(+n.toPrecision(4));
 const price = n => n == null || !isFinite(n) ? '--' : n > 0 && n < 1e-9 ? 'almost $0' : n >= 1 ? '$' + n.toFixed(4) : '$' + n.toPrecision(4);
 const initial = t => (clean(t).match(/[A-Za-z0-9]/)?.[0] || '?').toUpperCase();
@@ -274,9 +274,9 @@ const initial = t => (clean(t).match(/[A-Za-z0-9]/)?.[0] || '?').toUpperCase();
 function coinCard({ lane, at, state, pnl, percent, label, invested, entry, current, facts, extra = {} }) {
   const c = new Card(SW, 700), L = 44, R = SW - 45, name = LANE[lane] || lane || 'Paper', T = c.scene(318, 103, [28, 318, SW - 56, 267], { clear: true }), col = pnl > 0.004 ? T.up : pnl < -0.004 ? T.down : T.textSoft;
   c.calm(16, 16, SW - 16, 306); if (!T.dark) c.calm(SW / 2 + 60, 594, SW - 12, 690);
-  // the lane, what happened, and when
+  // the bot, what happened, and when
   c.circle(73, 72, 29, T.dot); c.text('bold30', initial(name), 73, 54, T.dotText || '#fefefe', { align: 'center' });
-  c.text('bold22', name + ' lane', 118, 42, T.ink);
+  c.text('bold22', name, 118, 42, T.ink);
   if (T.art) c.text('bold16', state, 118, 76, T.ink); else { const cw = c.measure('bold16', state) + 20; c.rect(118, 74, cw, 28, 6, T.chip, { alpha: T.dark && !T.night ? 0.6 : 1 }); c.text('bold16', state, 128, 78, T.chipText); }
   const t = new Date(at), day = o => t.toLocaleString('en-US', { timeZone: 'America/New_York', ...o });
   c.text('sans16', day({ month: 'short', day: 'numeric', year: 'numeric' }), R, 46, T.soft, { align: 'right' }); c.text('sans16', day({ hour: 'numeric', minute: '2-digit' }) + ' ET', R, 78, T.soft, { align: 'right' });
@@ -297,7 +297,7 @@ function coinCard({ lane, at, state, pnl, percent, label, invested, entry, curre
   // the bottom
   const r = extra.record, rate = r?.trades ? Math.round(r.wins / r.trades * 100) + '%' : null;
   c.text('bold44', 'PAPER', L - 3, 616, T.footText);
-  c.text('sans16', rate ? `${name} lane win rate` : 'Not real money', R, 614, T.footText, { align: 'right' });
+  c.text('sans16', rate ? 'Win rate' : 'Not real money', R, 614, T.footText, { align: 'right' });
   if (rate) c.text('bold22', `${rate} of ${r.trades} trades`, R, 639, T.footText, { align: 'right' });
   return c.png();
 }
@@ -328,17 +328,17 @@ function drawPosition(p, extra = {}, now = Date.now()) {
   return coinCard({ lane: p.lane, at: now, state: open ? 'Open' : 'Sold', pnl: p.pnl, percent: p.pnlPct, label: coinLabel(p), invested: money(p.cost_usd), entry: cap(p, p.entry_price), current: [open ? 'Current' : 'Sold at', cap(p, p.last_price)], facts, extra });
 }
 
-// lanes: [{ id, name, equity, start, today, trades, winRate, open }], series: [[t, equity]] for Main, totals
+// lanes: [{ id, name, equity, start, today, trades, winRate, open }], series: [[t, equity]] of the balance
 function drawDaily({ at, lanes, series, title = 'Daily P&L', note, span = 'today' }) {
-  const W = 900, H = 376 + 46 * Math.max(4, lanes.length), c = frame(W, H, null, at, 'Paper desk');
+  const W = 900, H = 376 + 46 * lanes.length, c = frame(W, H, null, at, 'Paper desk');
   const main = lanes.find(l => l.id === 'main') || lanes[0];
-  const today = lanes.filter(l => l.id !== 'random').reduce((a, l) => a + l.today, 0);
+  const today = lanes.reduce((a, l) => a + l.today, 0);
   c.text('mono13', title.toUpperCase(), 44, 96, C.ink3, { spacing: 2 });
   c.text('bold64', signed(today), 44, 118, today >= 0 ? C.up : C.down);
-  c.text('sans16', span + ' across every lane except Random' + (note ? ' · ' + note : ''), 44, 196, C.ink2, { max: 430 });
-  // Main lane equity chart, right side
+  c.text('sans16', (span === 'today' ? 'from trades closed today' : span) + (note ? ' · ' + note : ''), 44, 196, C.ink2, { max: 430 });
+  // Balance chart, right side
   const cx = 500, cy = 96, cw = 356, ch = 120;
-  c.text('mono11', 'MAIN LANE · ' + money(main.equity), cx, cy, C.ink3, { spacing: 1.4 });
+  c.text('mono11', 'BALANCE · ' + money(main.equity), cx, cy, C.ink3, { spacing: 1.4 });
   if (series && series.length > 1) {
     const vs = series.map(p => p[1]), lo = Math.min(...vs, main.start), hi = Math.max(...vs, main.start), span = hi - lo || 1;
     const t0 = series[0][0], t1 = series[series.length - 1][0];
@@ -348,10 +348,10 @@ function drawDaily({ at, lanes, series, title = 'Daily P&L', note, span = 'today
     const col = main.equity >= main.start ? C.up : C.down;
     c.area(pts, cy + ch, col, 0.14); c.path(pts, col, 2.4); c.circle(pts[pts.length - 1][0], pts[pts.length - 1][1], 4.5, col);
   } else c.text('sans14', 'Chart fills in as the desk records equity.', cx, cy + 40, C.ink3);
-  // lane table
+  // the numbers
   const y0 = 252, cols = [44, 250, 420, 590, 720];
   c.rect(44, y0 - 10, W - 88, 1, 0, C.line);
-  ['Lane', 'Balance', span === 'today' ? 'Today' : 'P&L', 'Trades', 'Win rate'].forEach((h, i) => c.text('mono11', h.toUpperCase(), i ? cols[i] + 120 : cols[i], y0, C.ink3, { spacing: 1.4, align: i ? 'right' : 'left' }));
+  ['', 'Balance', span === 'today' ? 'Today' : 'P&L', 'Trades', 'Win rate'].forEach((h, i) => c.text('mono11', h.toUpperCase(), i ? cols[i] + 120 : cols[i], y0, C.ink3, { spacing: 1.4, align: i ? 'right' : 'left' }));
   lanes.forEach((l, k) => {
     const y = y0 + 30 + k * 46;
     c.rect(44, y - 12, W - 88, 1, 0, C.line);
@@ -362,7 +362,7 @@ function drawDaily({ at, lanes, series, title = 'Daily P&L', note, span = 'today
     c.text('sans20', String(l.trades), cols[3] + 120, y + 2, C.ink, { align: 'right' });
     c.text('sans20', l.winRate == null ? '--' : Math.round(l.winRate * 100) + '%', cols[4] + 120, y + 2, C.ink, { align: 'right' });
   });
-  footer(c, 'Simulated paper results · Random lane is the control group');
+  footer(c, 'Simulated paper results');
   return c.png();
 }
 

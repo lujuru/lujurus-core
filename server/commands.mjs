@@ -40,7 +40,7 @@ let publicKey = null, me = null;
 /* ---------- what the messages say ----------
    Every answer is { files: pictures, alt: the same in a few words, components }. */
 const clip = (s, n) => { s = String(s ?? ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
-const laneName = id => LANES[id]?.name || id;
+const laneName = id => LANES[id]?.name || (id ? id[0].toUpperCase() + id.slice(1) : '');
 const row = (...components) => ({ type: 1, components });
 const link = (label, url) => ({ type: 2, style: 5, label: clip(label, 80), url });
 const button = (label, custom_id, style = 2) => ({ type: 2, style, label, custom_id });
@@ -59,13 +59,13 @@ export function positionsMessage(id = null, logo = null) {
   const open = db.prepare("SELECT * FROM positions WHERE status = 'open' ORDER BY opened_at DESC").all().map(positionOut);
   let p = id == null ? open[0] : open.find(x => x.id === id);
   if (!p && id != null) { const r = db.prepare('SELECT * FROM positions WHERE id = ?').get(id); if (r) p = positionOut(r); }
-  if (!p) return say('No open paper positions', 'The lanes buy when a coin passes every check.');
+  if (!p) return say('No open paper positions', 'The bot buys when a coin passes every check.');
   const shown = open.slice(0, MENU), list = open.slice(0, 10), rows = [];
-  if (shown.length > 1 || (shown.length && shown[0].id !== p.id)) rows.push(row({ type: 3, custom_id: 'pos-pick', placeholder: 'Show another position', options: shown.map(x => ({ label: clip(x.symbol || 'coin', 90), value: String(x.id), description: clip(`${profit(x)} · ${laneName(x.lane)}`, 100), default: x.id === p.id })) }));
+  if (shown.length > 1 || (shown.length && shown[0].id !== p.id)) rows.push(row({ type: 3, custom_id: 'pos-pick', placeholder: 'Show another position', options: shown.map(x => ({ label: clip(x.symbol || 'coin', 90), value: String(x.id), description: clip(profit(x), 100), default: x.id === p.id })) }));
   rows.push(row(...(p.decision_id ? [button('Why it bought', 'why:' + p.id, 1)] : []), copyButton(p.token), button('Refresh', 'pos:' + p.id), dex(p)));
   const all = open.length > 1 ? sheet({ kicker: 'Paper desk', title: `${open.length} open positions`, side: signed(open.reduce((n, x) => n + x.pnl, 0)), sideColor: tone(open.reduce((n, x) => n + x.pnl, 0)), foot: 'Simulated paper trades', blocks: [
-    { rows: list.map(x => [`${coinLabel(x)} · ${laneName(x.lane)}`, profit(x), tone(x.pnl)]) }, open.length > list.length && { text: `and ${open.length - list.length} more in the menu${open.length > MENU ? ' and on the site' : ''}`, font: 'sans16' }] }) : [];
-  return { files: [positionCard(p, { logo, record: laneStats(p.lane) }), all].flat(), alt: `${p.symbol}, ${laneName(p.lane)} lane: ${profit(p)}. ${open.length} open.`, components: rows };
+    { rows: list.map(x => [coinLabel(x), profit(x), tone(x.pnl)]) }, open.length > list.length && { text: `and ${open.length - list.length} more in the menu${open.length > MENU ? ' and on the site' : ''}`, font: 'sans16' }] }) : [];
+  return { files: [positionCard(p, { logo, record: laneStats(p.lane) }), all].flat(), alt: `${p.symbol}: ${profit(p)}. ${open.length} open.`, components: rows };
 }
 
 export function whyMessage(posId) {
@@ -128,17 +128,17 @@ export async function botsMessage(id = null, now = Date.now()) {
 // HQ's "Why it bought" window as cards.
 function reasoning(d, p = null, intro = null) {
   const buy = p && db.prepare("SELECT reason FROM fills WHERE position_id = ? AND side = 'buy' ORDER BY id LIMIT 1").get(p.id), steps = parse(d.steps, []);
-  const lane = p && [p.lane === 'random' ? 'Picked at random from coins that passed safety, to compare with the bot\'s real picks.' : '', buy?.reason && buy.reason[0].toUpperCase() + buy.reason.slice(1) + '.'].filter(Boolean).join(' ');
+  const lane = p && [p.was_lane === 'random' ? 'Picked at random from coins that passed safety, to compare with the bot\'s real picks.' : '', buy?.reason && buy.reason[0].toUpperCase() + buy.reason.slice(1) + '.'].filter(Boolean).join(' ');
   const move = v => v == null ? '--' : pct(v * 100), after = [['After 15 min', d.out_15m], ['After 1 hour', d.out_1h], ['After 4 hours', d.out_4h], ['Best', d.peak_4h != null ? d.peak_4h - 1 : null], ['Worst', d.trough_4h != null ? d.trough_4h - 1 : null]];
   const ending = !d.done ? 'The Brain is still following this coin (4 hours in total).' : d.label === 1 ? 'It reached your take-profit level before your stop.' : d.label === 0 ? 'It hit your stop level before your target.' : 'It hit neither level within 4 hours.';
   const trades = db.prepare('SELECT * FROM positions WHERE decision_id = ? ORDER BY id LIMIT 8').all(d.id).map(positionOut), lanes = Object.entries(parse(d.lanes, {}) || {});
   const brain = d.brain_adj ? ` (${d.base_score} ${d.brain_adj > 0 ? '+' : '−'} ${Math.abs(d.brain_adj).toFixed(1)} from the Brain)` : '';
   const links = steps.flatMap(s => s.links || []).filter(l => /^https?:\/\/[^\s()]+$/.test(l.url) && l.url.length <= 512).slice(0, 5);
-  const files = sheet({ kicker: p ? `Why it bought · ${laneName(p.lane)} lane` : 'What the bot decided', title: coinLabel(d), tag: [d.verdict, d.verdict === 'BUY' ? 'ok' : d.verdict === 'REJECT' ? 'fail' : 'warn'], sub: `${etStamp(d.at)} · score ${d.score}${brain} · cap ${short(d.mcap)}`, blocks: [
+  const files = sheet({ kicker: p ? 'Why it bought' : 'What the bot decided', title: coinLabel(d), tag: [d.verdict, d.verdict === 'BUY' ? 'ok' : d.verdict === 'REJECT' ? 'fail' : 'warn'], sub: `${etStamp(d.at)} · score ${d.score}${brain} · cap ${short(d.mcap)}`, blocks: [
     intro && { text: intro, font: 'sans16' }, lane && { text: lane, font: 'sans16' }, { rule: true }, { steps },
-    lanes.length && { head: 'Lanes and Risk' }, lanes.length && { rows: lanes.map(([k, v]) => [laneName(k), '', null, String(v), C.lane[k] || C.ink3]) },
+    lanes.length && { head: 'Risk' }, lanes.length && { rows: lanes.map(([k, v]) => [laneName(k), '', null, String(v), C.lane[k] || C.ink3]) },
     { head: 'What happened next' }, { cols: 3, facts: after.map(([l, v]) => [l, move(v), tone(v || 0)]) }, { text: ending, font: 'sans16' },
-    trades.length && { head: 'Trades from this decision' }, trades.length && { rows: trades.map(t => [`${laneName(t.lane)} · ${money(t.cost_usd)} in`, profit(t), tone(t.pnl), t.status === 'open' ? 'Still open' : 'Sold: ' + t.exitText, C.lane[t.lane]]) }] });
+    trades.length && { head: 'Trades from this decision' }, trades.length && { rows: trades.map(t => [`${money(t.cost_usd)} in`, profit(t), tone(t.pnl), t.status === 'open' ? 'Still open' : 'Sold: ' + t.exitText, C.lane[t.lane]]) }] });
   return { files, alt: clip(`${d.symbol}: ${d.verdict}, score ${d.score}. ${intro || lane || ''} ${steps.map(s => s.name + ': ' + s.text).join(' ')}`, 1000), components: [row(copyButton(d.token), button('Research this coin', `r:report:${d.chain}:${d.token}`), dex(d)), ...(links.length ? [row(...links.map(l => link(l.title || 'Source', l.url)))] : [])] };
 }
 

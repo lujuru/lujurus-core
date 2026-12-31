@@ -8,7 +8,7 @@
 //   Turned weak        nothing behind it any more (hold.mjs) and losing money after the first hour
 // A strong coin is not sold for standing still and gets a looser trailing stop. The stop loss is the same for every coin.
 // A missing price never triggers a sell (an outage is not a crash); only after 6 hours without data does it close
-// at the last known price. Also saves each lane's equity every 5 minutes for the charts.
+// at the last known price. Also saves the balance every 5 minutes for the charts.
 import { bot } from './bots.mjs';
 import { holdPoints } from './study.mjs';
 import { addMore } from './conviction.mjs';
@@ -32,7 +32,7 @@ function exit(pos, reason, fraction = 1) {
 }
 export const closeByYou = id => { const p = db.prepare("SELECT * FROM positions WHERE id = ? AND status = 'open'").get(id); if (!p) return false; exit(p, 'CLOSED_BY_YOU'); return true; };
 
-// The stop for this price, and what to do now. r: the lane's exit rules.
+// The stop for this price, and what to do now. r: the exit settings.
 export function decide(p, price, liq, r, now, paused = false) {
   const peak = Math.max(p.peak_price || 0, price), age = now - p.opened_at, entry = p.entry_price;
   const strong = p.mood === 'strong', trail = strong ? Math.max(r.trailPct, STRONG.trailPct) : r.trailPct;
@@ -77,7 +77,7 @@ export async function round() {
         const d = matchesPool(p, got.get(p.token)) ? got.get(p.token) : null, price = d && +d.priceUsd, liq = d && d.liquidity && d.liquidity.usd;
         if (!price) { if (now - (p.last_seen || p.opened_at) > LOST) exit(p, 'DATA_LOST'); continue; }
         if (now - (p.health_at || 0) >= EVERY) judge(p, d, now);
-        const x = decide(p, price, liq, exitRules(p.lane, s), now, me.paused), mcap = d.marketCap || d.fdv || null;
+        const x = decide(p, price, liq, exitRules(p, s), now, me.paused), mcap = d.marketCap || d.fdv || null;
         db.prepare('UPDATE positions SET last_price = ?, last_liq = ?, last_mcap = ?, last_seen = ?, peak_price = ?, stop_price = ? WHERE id = ?').run(price, liq ?? p.last_liq, mcap, now, x.peak, x.stop, p.id);
         if (x.reason) exit(p, x.reason, x.fraction);
         else if (!me.paused) {

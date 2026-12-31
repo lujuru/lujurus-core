@@ -9,10 +9,11 @@
 //             and feeds that back to the Analyst; also benches setups that keep losing.        (brain.mjs)
 //   Backup    copies the desk to safe backups and checks the database stays healthy.          (backup.mjs)
 //   Bridge    connects the desk to HQ (the Trade bot page) and to the bot hub feed.               (bridge.mjs)
-// Lanes: several strategies trade the same coins side by side, each with its own paper money, plus a random
-// control lane, so the numbers show which approach really works instead of guessing.
+// One bot with one pot of paper money (John, Dec 31). Until then six "lanes" traded side by side with $1,000 each; oneBot() below joined them.
+// Its trades are stored under the lane id 'main', and was_lane says which part made an older one.
 // Hand-offs go through this desk's tables: candidates → decisions → orders → positions → outcomes.
 import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
@@ -22,11 +23,11 @@ export const DEFAULTS = {
   positionPct: 4, maxPositionUsd: 80, maxOpen: 12,
   minLiquidity: 8000, minMcap: 10000, maxMcap: 8000000, minAgeMin: 15, maxAgeHours: 96,
   maxRunPct: 140,            // how far above its 60-minute low a coin may already be
-  stopLossPct: 15, tp1Pct: 35, tp1SellPct: 50, trailPct: 20, timeStopMin: 2880, maxHoldHours: 336,
+  stopLossPct: 15, tp1Pct: 35, tp1SellPct: 50, trailPct: 35, timeStopMin: 2880, maxHoldHours: 720,
   adaptiveSizing: true, minScore: 62, requireChart: true, requireSafety: true, cooldownHours: 12, dailyLossPct: 12,
   convictionUsd: 100, addUsd: 30, addStepPct: 15, maxAdds: 3,   // conviction.mjs
   feePct: 1, slipPct: 0.5, learning: true, benchLosers: true,
-  lanes: { main: true, runner: true, revival: true, early: true, momentum: true, random: true },
+  lanes: { main: true },
 };
 // What each setting may be. Anything else sent to the desk is ignored.
 const RULES = {
@@ -38,20 +39,15 @@ const RULES = {
   feePct: [0, 5], slipPct: [0, 5],
 };
 const BOOLS = ['adaptiveSizing', 'requireChart', 'requireSafety', 'learning', 'benchLosers'];
-// The lanes. Each judges the Analyst's work its own way; Risk applies the same limits to all.
+// The one bot. wants() in risk.mjs holds the ways it finds a coin.
 export const LANES = {
-  main: { name: 'Main', does: 'Buys what the Analyst calls BUY: a setup, a clean safety check and a score over your minimum.' },
-  runner: { name: 'Runner', does: 'Buys what Main buys but holds up to 30 days: sells a quarter at +100%, then trails 35% under the peak. Tests if holding longer pays.' },
-  revival: { name: 'Revival', does: 'Only older coins, any age, that suddenly move after a quiet time: volume at least 3 times normal, price up, buyers ahead. Same score and safety bar as Main, held like Runner.' },
-  early: { name: 'Early', does: 'Gets in young: pools under 6 hours and under $300k market cap, no insiders, top 10 wallets under 30%, buyers ahead, not yet run far.' },
-  momentum: { name: 'Momentum', does: 'Rides moves already happening: up 25%+ in an hour, trend up, volume speeding up, still under your chase limit.' },
-  random: { name: 'Random', does: 'Control group. Each time Main buys, it buys a random coin that passed safety. If Main cannot beat this, the brain is not adding anything.' },
+  main: { name: 'Bot', does: 'Buys what the Analyst calls BUY, older coins that suddenly wake up included, and a coin just under the score when it is both early and moving. Sells part at your target and lets the rest ride; conviction plays get more room.' },
 };
-// How each lane gets out. Every lane uses the exit settings except Runner, which tests longer holds on Main's coins.
-//   trailFrom   once the peak is this far up, the stop follows the peak even before the first part-sale
-const RUNNER = { tp1Pct: 100, tp1SellPct: 25, trailPct: 35, trailFrom: 50, timeStopMin: 3 * 1440, maxHoldHours: 30 * 24, maxOpen: 20 };
-export const exitRules = (laneId, s) => laneId === 'runner' ? { ...s, ...RUNNER } : laneId === 'revival' ? { ...s, ...RUNNER, maxOpen: 10 } : s;
-// No coin is too old. Past maxAgeHours it must be waking up (wakingUp), and then every lane may buy it. Its decision carries "old":true.
+// How a trade is sold. Every trade uses the exit settings, except a conviction play, which gets room for a big run:
+// a quarter is sold at +100%, and once it has been up 50% the stop follows 35% under the peak.
+export const RIDE = { tp1Pct: 100, tp1SellPct: 25, trailPct: 35, trailFrom: 50, timeStopMin: 3 * 1440, maxHoldHours: 30 * 24 };
+export const exitRules = (p, s) => p?.conviction ? { ...s, ...RIDE } : s;
+// No coin is too old. Past maxAgeHours it must be waking up (wakingUp), and then it may be bought. Its decision carries "old":true.
 // d: the Scanner's snapshot of a coin. Quiet coins that suddenly trade again show it in the last hour.
 export function wakingUp(d) {
   const v = d.vol || {}, tx = (d.tx && d.tx.h1) || {}, trades = (tx.buys || 0) + (tx.sells || 0), pc = d.pc || {};
@@ -101,7 +97,7 @@ export function openDesk(dataDir) {
     CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, bot TEXT, kind TEXT, text TEXT, ref TEXT);`);
   try { db.exec('ALTER TABLE decisions ADD COLUMN lanes TEXT'); } catch { /* already there */ }
   for (const c of ['health REAL', 'health_at INTEGER', 'mood TEXT', 'health_why TEXT']) try { db.exec('ALTER TABLE positions ADD COLUMN ' + c); } catch { /* already there */ }
-  for (const c of ['conviction TEXT', 'first_usd REAL', 'adds INTEGER DEFAULT 0']) try { db.exec('ALTER TABLE positions ADD COLUMN ' + c); } catch { /* already there */ }
+  for (const c of ['conviction TEXT', 'first_usd REAL', 'adds INTEGER DEFAULT 0', 'was_lane TEXT']) try { db.exec('ALTER TABLE positions ADD COLUMN ' + c); } catch { /* already there */ }
   for (const c of ['big REAL', 'conviction TEXT']) try { db.exec('ALTER TABLE orders ADD COLUMN ' + c); } catch { /* already there */ }
   if (!kv.get('entry-caps', false)) { fixEntryCaps(); kv.set('entry-caps', true); }
   // Dec 28: John wants coins held for days or weeks. Saved settings still at the old defaults move to the new ones, once.
@@ -116,7 +112,56 @@ export function openDesk(dataDir) {
     if (s?.chains?.length > 1 && !s.chains.includes('ethereum')) kv.set('settings', { ...s, chains: [...s.chains, 'ethereum'] });
     kv.set('ethereum-on', true);
   }
+  if (!kv.get('one-bot', false)) oneBot(dataDir);
   return db;
+}
+
+// Dec 31: John wants one bot instead of six parts that could hold the same coin twice. Runs once.
+// The money of all parts becomes one pot, two open trades in one coin become one, and the balance history is added up.
+// A full copy of the desk is saved first, as desk-before-one-bot.sqlite, so nothing is lost.
+const PARTS = ['main', 'runner', 'revival', 'early', 'momentum', 'random'];
+export function oneBot(dataDir) {
+  const s = kv.get('settings', null), used = db.prepare('SELECT 1 FROM positions LIMIT 1').get() || db.prepare('SELECT 1 FROM equity LIMIT 1').get();
+  if (!used) { kv.set('one-bot', Date.now()); return; }
+  const copy = path.join(dataDir, 'desk-before-one-bot.sqlite');
+  if (!fs.existsSync(copy)) { fs.rmSync(copy + '.part', { force: true }); db.exec(`VACUUM INTO '${(copy + '.part').replace(/'/g, "''")}'`); fs.renameSync(copy + '.part', copy); }
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const each = s?.startBalance ?? 1000, start = Object.fromEntries(PARTS.map(id => [id, kv.get('start-' + id, each)])), total = PARTS.reduce((n, id) => n + start[id], 0);
+    db.prepare("UPDATE orders SET status = 'cancelled', note = 'the bot became one', done_at = ? WHERE status = 'pending'").run(Date.now());   // the Manager asks again for a sale within seconds
+    db.exec('UPDATE positions SET was_lane = lane WHERE was_lane IS NULL');
+    for (const list of Object.values(Object.groupBy(db.prepare("SELECT * FROM positions WHERE status = 'open' ORDER BY cost_usd DESC, id").all(), p => p.chain + ':' + p.token))) if (list.length > 1) joinOpen(list);
+    // Balance history: every moment is the sum of the parts. A part that did not exist yet counts with its starting money.
+    const at = new Map(); for (const r of db.prepare('SELECT at, lane, equity, cash, open_value FROM equity ORDER BY at').all()) at.set(r.at, { ...at.get(r.at), [r.lane]: r });
+    db.exec('DELETE FROM equity'); const put = db.prepare("INSERT INTO equity (at, lane, equity, cash, open_value) VALUES (?, 'main', ?, ?, ?)"), add = (m, k, or) => PARTS.reduce((n, id) => n + (m[id]?.[k] ?? or(id)), 0);
+    for (const [t, m] of at) put.run(t, add(m, 'equity', id => start[id]), add(m, 'cash', id => start[id]), add(m, 'open_value', () => 0));
+    db.exec("UPDATE positions SET lane = 'main'; UPDATE orders SET lane = 'main'");
+    kv.set('start-main', total); kv.set('daystop-main', null); kv.set('positions-sent', 0);
+    // The rest of a winner now rides like Runner's did; the first part is still sold at the target in settings.
+    if (s) kv.set('settings', { ...s, lanes: { main: s.lanes?.main !== false }, startBalance: total, trailPct: Math.max(35, s.trailPct || 0), maxHoldHours: Math.max(720, s.maxHoldHours || 0) });
+    // Results saved under "your exit settings" were tested with the old ones.
+    for (const t of ['after_sale', 'long_plans']) try { db.exec(`UPDATE ${t} SET plans = REPLACE(plans, '"now":', '"before":') WHERE plans IS NOT NULL`); } catch { /* no such table yet */ }
+    try { db.exec("UPDATE posts SET channel = 'green' WHERE channel = 'wins'"); } catch { /* no posts yet */ }
+    db.prepare("INSERT INTO events (at, bot, kind, text) VALUES (?, 'desk', 'settings', ?)").run(Date.now(), `All parts became one bot with one pot of paper money, started with $${total}.`);
+    kv.set('one-bot', Date.now()); db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+}
+// Several open trades in one coin become the biggest one: same money in, same coins held, same profit to the cent.
+function joinOpen([p, ...rest]) {
+  const all = [p, ...rest], sum = k => all.reduce((n, x) => n + (x[k] || 0), 0), qty = sum('qty'), entry = all.reduce((n, x) => n + x.qty * x.entry_price, 0) / qty, tp1 = Math.max(...all.map(x => x.tp1_done || 0));
+  // The loosest of their stops, as the rest now rides further; the Manager raises it again from the peak.
+  db.prepare(`UPDATE positions SET qty = ?, remaining = ?, cost_usd = ?, size_usd = ?, proceeds_usd = ?, first_usd = ?, adds = ?, opened_at = ?, entry_price = ?, entry_mcap = CASE WHEN entry_mcap > 0 THEN entry_mcap * ? ELSE entry_mcap END,
+    peak_price = ?, stop_price = ?, tp1_done = ?, conviction = ? WHERE id = ?`)
+    .run(qty, sum('remaining'), sum('cost_usd'), sum('size_usd'), sum('proceeds_usd'), all.reduce((n, x) => n + (x.first_usd || x.cost_usd), 0), Math.max(...all.map(x => x.adds || 0)), Math.min(...all.map(x => x.opened_at)), entry, entry / p.entry_price,
+      Math.max(...all.map(x => x.peak_price || 0)), Math.min(...all.map(x => x.stop_price || Infinity)), tp1, all.find(x => x.conviction)?.conviction ?? null, p.id);
+  const moved = kv.get('moved-over', {}), key = p.chain + ':' + p.token;
+  for (const x of rest) {
+    db.prepare('UPDATE fills SET position_id = ? WHERE position_id = ?').run(p.id, x.id); db.prepare('UPDATE orders SET position_id = ? WHERE position_id = ?').run(p.id, x.id);
+    db.prepare("UPDATE events SET ref = ? WHERE bot = 'executor' AND ref = ?").run(String(p.id), String(x.id));
+    try { db.prepare('UPDATE posts SET position = ? WHERE position = ?').run(p.id, x.id); } catch { /* no posts yet */ }
+    db.prepare('DELETE FROM positions WHERE id = ?').run(x.id);
+  }
+  if (moved[key]) { moved[key].id = p.id; kv.set('moved-over', moved); }
 }
 
 export const kv = {
@@ -125,7 +170,7 @@ export const kv = {
 };
 
 export function settings() {
-  const saved = kv.get('settings', {}), s = { ...DEFAULTS, ...saved, lanes: { ...DEFAULTS.lanes, ...saved.lanes } };   // a new lane starts on
+  const saved = kv.get('settings', {}), s = { ...DEFAULTS, ...saved, lanes: { main: saved.lanes?.main !== false } };
   s.maxPositionUsd = Math.min(250, s.maxPositionUsd);
   return s;
 }
@@ -155,7 +200,7 @@ export function saveSettings(input) {
   return { ok: true, settings: out, version: version(out), changed };
 }
 export function version(s = settings()) {
-  const pick = { rules: 2, ...Object.fromEntries(STRATEGY.map(k => [k, s[k]])) };   // rules: raised when the way it sells changes
+  const pick = { rules: 3, ...Object.fromEntries(STRATEGY.map(k => [k, s[k]])) };   // rules: raised when the way it sells changes
   return 'v' + crypto.createHash('sha1').update(JSON.stringify(pick)).digest('hex').slice(0, 6);
 }
 // The desk is running unless John stopped it. Each bot also has its own pause on the Bots tab.

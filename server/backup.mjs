@@ -1,6 +1,6 @@
 // Backup: keeps the trading desk's history safe and the database healthy.
 //   Every hour     a complete, consistent copy of the desk (SQLite VACUUM INTO) in DATA/desk-backups; keeps the last 24.
-//   Every 30 min   a plain-text review (lanes, open positions, recent trades, the Brain's lessons) in
+//   Every 30 min   a plain-text review (balance, open positions, recent trades, the Brain's lessons) in
 //                  DATA/desk-reviews, kept 7 days, so the story survives even if the database does not.
 //   Every hour     also a quick integrity check; a problem shows on its card and in the desk log.
 //   Every day      tidies up: finished outcomes older than 60 days, log lines older than 30 days, old filled orders.

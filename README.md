@@ -17,7 +17,7 @@ Code for John's own server (Oracle Cloud Always Free: 4 Arm cores, 24 GB memory,
 ## Discord channels
 - `server/channels.mjs` makes categories and channels, and moves channels, with the bot's own token. Add a job to `JOBS` and push; the server runs it once within about 3 minutes. The bot's role needs Manage Channels.
 - Each coin has one post per channel. Later news changes that post in place (`send` in `server/alerts.mjs`), so nothing is posted twice.
-- `wins` (new on Dec 31) gets every trade that closed with a profit, and the open positions every 30 minutes; the new update replaces the last one (`server/wins.mjs`).
+- `green` gets every coin in profit, every trade closed with a profit, and all open positions once an hour; the new list replaces the last one (`server/wins.mjs`).
 - `conviction` (once called wins) holds only conviction plays, winning or losing: the buy, with a ping and once per coin, then money added, profit taken and the sale. A normal or random buy that proves itself later (`provenItself` in `server/conviction.mjs`) is moved over with a ping that says so. Every trade card goes to `activity` (the alert channel, once called hq). Reports, notices and the daily card go to `logs`.
 - `green` holds only coins in profit (`greenRound` in `server/alerts.mjs`): a card the moment a coin goes into profit, at each step up, when profit is taken and when it closes with a profit. No pings.
 - Only conviction buys ping the server's owner (`buyPing` in `server/alerts.mjs`). Nothing else does.
@@ -36,7 +36,8 @@ Code for John's own server (Oracle Cloud Always Free: 4 Arm cores, 24 GB memory,
 - Discord calls `https://<host>/discord/interactions`. Each call must carry Discord's signature, and only the server's owner gets an answer. Commands only read.
 - On start the server saves that address on the bot and adds the commands. To add one, extend `COMMANDS` and `answer`.
 
-## Trade lanes
+## The trade bot
+- One bot with one pot of paper money since Dec 31. Before that six parts ("lanes") traded side by side. `oneBot` in `server/desk.mjs` joined them once, after saving `desk-before-one-bot.sqlite` in the data folder. `was_lane` says which part made an older trade; everything is stored under the id `main`.
 - `server/study.mjs` looks every judged coin up again a day or more later (for 21 days), learns per chain which traits held up, and tests that on coins it has not seen before it may add points. It also replays each coin with several ways of selling. Each first result is posted once.
 - `server/debrief.mjs` is the trade diary: why it bought, what happened, what it could have known, how often that went wrong
   before, and what changes. Saved in the `debriefs` table, posted to `logs`, shown on HQ's Brain tab. A weekly card sums it up.
@@ -45,10 +46,11 @@ Code for John's own server (Oracle Cloud Always Free: 4 Arm cores, 24 GB memory,
 - `server/posts.mjs` keeps every card the bot posts in Discord by itself, with its full text. HQ's Log page shows the same feed.
 - `unproven` in `server/analyst.mjs`: outside Solana, a coin with no holder data is not bought, and one without a proven
   liquidity lock must be a day old with 300 holders and $50k in the pool. Coins named after company stocks are refused.
-- `LANES` and `exitRules` in `server/desk.mjs`. Main, Early and Momentum use the exits in settings. `server/hold.mjs` judges every open coin every 5 minutes on pool, buyers, activity, safety and story, never on price. Strong coins (only kinds that held up before on their chain) skip the "went nowhere" limit, with the same stop loss; weak ones are sold once they lose money. It also turns the desk's own closed trades into score points (after 20 coins, at most 8 either way). Runner buys what Main buys and holds longer. Revival buys coins past Main's age limit (up to 60 days) when they wake up, and holds like Runner. Random is the control.
-- One buy per coin, ever (`check` in `server/risk.mjs`). Lanes may share one signal; a later signal for a coin the bot already bought is refused. Random's picks do not count.
-- No coin is too old. Past `maxAgeHours` it must be waking up (`wakingUp` in `server/desk.mjs`: a jump, or hours of building), and then every lane may buy it. Revival takes only these.
+- `wants` in `server/risk.mjs` decides what to buy: a BUY from the Analyst, or a coin up to 10 points under the score that is both early and moving. One buy per coin, ever (`check`).
+- `exitRules` in `server/desk.mjs`: every trade uses the exit settings (half sold at the target, the rest 35% under the peak). A conviction play sells a quarter at +100% instead.
+- `server/hold.mjs` judges every open coin every 5 minutes on pool, buyers, activity, safety and story, never on price. Strong coins (only kinds that held up before on their chain) skip the "went nowhere" limit, with the same stop loss; weak ones are sold once they lose money. It also turns the bot's own closed trades into score points (after 20 coins, at most 8 either way).
+- No coin is too old. Past `maxAgeHours` it must be waking up (`wakingUp` in `server/desk.mjs`: a jump, or hours of building), and then it may be bought.
 - `server/life.mjs` counts 8 signs of life. Every coin needs 4, a blank one 6, and one under an hour old 7, with holders, a lock and a clean developer always among them.
 - `server/drawing.mjs` draws cards in a separate thread, right before they are sent, so a picture never holds up a command (Discord allows 3 seconds).
-- `server/conviction.mjs`: conviction buys ($100, or $150 when the desk's own results favor the coin too) and adding $30 at each +15%, at most 3 times and before profit is taken. Every fact must check out or it is a normal buy. The stop rises with each add, so the planned loss stays near what the first buy risked. Random never does either. At most $250, 25% of the lane, or 1% of the pool per coin. A best guess: no result proves it yet.
+- `server/conviction.mjs`: conviction buys ($100, or $150 when the desk's own results favor the coin too) and adding $30 at each +15%, at most 3 times and before profit is taken. Every fact must check out or it is a normal buy. The stop rises with each add, so the planned loss stays near what the first buy risked. At most $250, 25% of the balance, or 1% of the pool per coin. A best guess: no result proves it yet.
 - `server/test/together.test.mjs` runs every bot, HQ's data, the Discord cards and the commands on one made-up market.

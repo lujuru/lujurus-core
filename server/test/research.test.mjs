@@ -54,17 +54,17 @@ test('after the sale: finds the peak, ignores thin trades and a chart that price
 });
 test('replays the same buy under other rules', () => {
   const rise = path15(buy.opened_at, h => Math.min(10, 1 + h * 0.4), 40), fall = path15(buy.opened_at, h => Math.max(0.1, 1 - h * 0.3), 40);
-  assert.ok(a.replay(rise, buy, D.exitRules('runner', s), s) > a.replay(rise, buy, s, s)); assert.ok(a.replay(fall, buy, s, s) < -14 && a.replay(fall, buy, s, s) > -30);
+  assert.ok(a.replay(rise, buy, a.PLANS.find(p => p[0] === 'runner')[2](s), s) > a.replay(rise, buy, s, s)); assert.ok(a.replay(fall, buy, s, s) < -14 && a.replay(fall, buy, s, s) > -30);
 });
 test('works through closed trades once, one line per coin, and only recommends rules that won in both halves', async () => {
   const add = (sym, lane, why) => +db.prepare("INSERT INTO positions (lane,chain,token,pair,symbol,opened_at,closed_at,entry_price,cost_usd,pnl_usd,last_price,status,exit_reason,qty,remaining) VALUES (?,'solana',?,?,?,?,?,1,40,-6,.85,'closed',?,40,0)").run(lane, sym, 'P' + sym, sym, buy.opened_at, buy.closed_at, why).lastInsertRowid;
-  for (const l of ['main', 'random']) add('RUN', l, 'STOP_LOSS'); add('DEAD', 'main', 'STOP_LOSS'); add('GONE', 'main', 'TIME_STOP');
+  for (const l of ['main', 'random']) add('RUN', l, 'STOP_LOSS'); db.exec("UPDATE positions SET was_lane = lane"); add('DEAD', 'main', 'STOP_LOSS'); add('GONE', 'main', 'TIME_STOP');
   let n = 0; globalThis.fetch = async u => { n++; u = String(u); if (u.includes('PGONE')) return new Response('', { status: 404 }); const f = u.includes('PRUN') ? h => h < 3 ? 0.85 : 5 : () => 0.85; return Response.json({ data: { attributes: { ohlcv_list: path15(buy.opened_at, f, 70).map(x => [x.t / 1000, x.c, x.c, x.c, x.c, x.v]) } } }); };
   while (await a.step(now)) if (n > 20) break;
   assert.equal(n, 7, 'two pools read once, the missing one given up after five tries');
   let f = a.findings(); assert.equal(f.checked, 3); assert.equal(f.coins.length, 2); assert.equal(Math.round(f.coins[0].up), 488); assert.equal(f.tests, 2); assert.equal(f.better, null);
   assert.ok(a.soldCards(f).length); assert.match(c.answer({ type: 2, data: { name: 'sold' }, member: { user: { id: '77' } } }, '77').now.type + '', /5/);
-  for (let i = 0; i < 40; i++) { const id = add('X' + i, 'main', 'TIME_STOP'); db.prepare('UPDATE positions SET opened_at = ? WHERE id = ?').run(buy.opened_at + i * 60e3, id); db.prepare('INSERT INTO after_sale (position_id,sold,high,checked,plans) VALUES (?,1,1.1,?,?)').run(id, now, JSON.stringify({ now: 1, wide: i < 20 ? 9 : -1, patient: 0, runner: 2 })); }
+  for (let i = 0; i < 40; i++) { const id = add('X' + i, 'main', 'TIME_STOP'); db.prepare('UPDATE positions SET opened_at = ? WHERE id = ?').run(buy.opened_at + i * 60e3, id); db.prepare('INSERT INTO after_sale (position_id,sold,high,checked,plans) VALUES (?,1,1.1,?,?)').run(id, now, JSON.stringify({ now: 1, wide: i < 20 ? 9 : -1, patient: 0, runner: 2, before: 0 })); }
   f = a.findings(); assert.equal(f.better.id, 'runner', 'the wider stop won on average but lost in the newer half');
 });
 

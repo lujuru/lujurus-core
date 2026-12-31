@@ -13,9 +13,8 @@ export const JOBS = [
   { id: '2026-12-28-wins', category: 'TradeBot', move: [], create: ['wins'] },   // alerts.mjs posts winning trades here
   { id: '2026-12-28-commands', category: 'TradeBot', move: [], create: ['bot-commands'] },   // a place to use the slash commands
   { id: '2026-12-28-activity-logs', category: 'TradeBot', move: [], create: ['logs'], rename: { hq: 'activity' } },   // trades stay in activity; reports and notices go to logs
-  { id: '2026-12-31-green', category: 'TradeBot', move: [], create: ['green'] },   // only coins that are in profit (greenRound in alerts.mjs)
+  { id: '2026-12-31-green', category: 'TradeBot', move: [], create: ['green'] },   // only coins in profit, the wins, and the open positions each hour (alerts.mjs)
   { id: '2026-12-31-conviction', category: 'TradeBot', move: [], create: [], rename: { wins: 'conviction' } },   // only coins the bot believes in, winning or losing
-  { id: '2026-12-31-wins-again', category: 'TradeBot', move: [], create: ['wins'] },   // every win, and the open positions each half hour
 ];
 
 const same = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();

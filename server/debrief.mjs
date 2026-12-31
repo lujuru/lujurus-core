@@ -3,9 +3,9 @@
 //   One coin is one entry, however many lanes traded it.
 //   One bad trade is a story, not a rule. Scores move through tradeLessons (hold.mjs) and the long look (study.mjs), and a
 //   warning sign becomes a hard "do not buy" (learnStops) only when it lost clearly in both the older and the newer half of
-//   the trades, and did worse than coins without it. The Random lane ignores these, so it keeps testing whether they are right.
+//   the trades, and did worse than coins without it. It is checked again every half hour and dropped when newer trades no longer show it.
 //   A day or more after a sale it looks once more: a coin that ran 50% higher after being sold gets a second entry.
-import { db, kv, settings, CHAINS, LANES, parse } from './desk.mjs';
+import { db, kv, settings, CHAINS, parse } from './desk.mjs';
 import { fromTrades, tradeLessons } from './hold.mjs';
 import { reasonText } from './executor.mjs';
 import { sheet, coinLabel, colors as C, money, signed, pct, sinceText } from './cards.mjs';
@@ -54,7 +54,7 @@ export function stopped(f) { const on = kv.get('diary-stops', []); return on.len
 function stopsCard(old, on) {
   const added = on.filter(x => !old.some(y => y.id === x.id)), gone = old.filter(x => !on.some(y => y.id === x.id)); if (!added.length && !gone.length) return null;
   const lines = [...added.map(x => ['I stop buying these', `Coins where ${x.text}. ${x.lost} of ${x.n} lost money, ${pct(x.net * 100, 0)} on average. Coins without that: ${pct(x.rest * 100, 0)}.`]), ...gone.map(x => ['Allowed again', `Coins where ${x.text}. The newer trades no longer show it is a problem.`])];
-  return { files: sheet({ kicker: 'Trade diary · my own rules', title: added.length ? 'New rule from my trades' : 'I dropped a rule', sub: 'True in both the older and the newer half of the trades.', foot: 'The Random lane still buys them, to keep testing this', blocks: lines.flatMap(([h, t]) => [{ head: h }, { text: t }]) }), alt: `My own rules changed. ${lines.map(([h, t]) => `${h}: ${t}`).join(' ')}` };
+  return { files: sheet({ kicker: 'Trade diary · my own rules', title: added.length ? 'New rule from my trades' : 'I dropped a rule', sub: 'True in both the older and the newer half of the trades.', foot: 'Checked again every half hour', blocks: lines.flatMap(([h, t]) => [{ head: h }, { text: t }]) }), alt: `My own rules changed. ${lines.map(([h, t]) => `${h}: ${t}`).join(' ')}` };
 }
 const cap = s => s[0].toUpperCase() + s.slice(1), list = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a.at(-1);
 
@@ -62,7 +62,7 @@ const cap = s => s[0].toUpperCase() + s.slice(1), list = a => a.length < 2 ? a.j
 export function buyEntry(rows) {
   const p = rows[0], d = p.decision_id ? db.prepare('SELECT * FROM decisions WHERE id = ?').get(p.decision_id) : null, f = parse(d?.features, {}), bad = signs(f);
   const why = [f.old && `a ${Math.round(f.ageMin / 1440)}-day-old coin suddenly moved`, d?.setup && d.setup !== 'none' && `a ${d.setup} on the chart`, f.buyShare >= 0.55 && `${Math.round(f.buyShare * 100)}% of trades were buys`, f.volPace >= 1.3 && 'volume was speeding up', f.news >= 1 && 'it was in the news', f.trending && 'it was trending', f.socials >= 2 && 'it has socials and a website', f.safety === 'clean' && 'the safety check was clean'].filter(Boolean);
-  const only = rows.every(x => x.lane === 'random');
+  const only = rows.every(x => x.was_lane === 'random');
   return { kind: 'buy', title: `Bought ${coinLabel(p)}`, lines: [
     ['Why', only ? 'Picked at random, to compare the bot with luck.' : why.length ? cap(list(why.slice(0, 4))) + `. Score ${Math.round(d?.score ?? p.score ?? 0)} of 100.` : `Score ${Math.round(d?.score ?? p.score ?? 0)} of 100.`],
     ['Worries', bad.length ? cap(list(bad.slice(0, 3).map(x => x.text))) + '.' : 'None of the usual warning signs.'],
@@ -95,8 +95,8 @@ export function sellEntry(rows, now = Date.now()) {
 const save = (kind, rows, e, at) => db.prepare('INSERT INTO debriefs (at, kind, coin, symbol, positions, pnl, cause, entry) VALUES (?,?,?,?,?,?,?,?)').run(at, kind, rows[0].chain + ':' + rows[0].token, coinLabel(rows[0]), JSON.stringify(rows.map(x => x.id)), e.pnl ?? null, e.cause || null, JSON.stringify(e));
 
 export function entryCard(e, rows) {
-  const lanes = rows.map(x => LANES[x.lane]?.name || x.lane), sum = rows.reduce((a, x) => a + x.cost_usd, 0);
-  return { files: sheet({ kicker: e.kind === 'buy' ? 'Trade diary · bought' : e.kind === 'later' ? 'Trade diary · looking back' : 'Trade diary · sold', title: e.title, side: e.kind === 'sell' ? signed(e.pnl) : null, sideColor: e.pnl > 0 ? C.up : C.down, sub: `${CHAINS[rows[0].chain]?.label || rows[0].chain} · ${list(lanes)} · ${money(sum)} of paper money`, blocks: e.lines.flatMap(([h, t]) => [{ head: h }, { text: t }]) }),
+  const sum = rows.reduce((a, x) => a + x.cost_usd, 0);
+  return { files: sheet({ kicker: e.kind === 'buy' ? 'Trade diary · bought' : e.kind === 'later' ? 'Trade diary · looking back' : 'Trade diary · sold', title: e.title, side: e.kind === 'sell' ? signed(e.pnl) : null, sideColor: e.pnl > 0 ? C.up : C.down, sub: `${CHAINS[rows[0].chain]?.label || rows[0].chain} · ${money(sum)} of paper money`, blocks: e.lines.flatMap(([h, t]) => [{ head: h }, { text: t }]) }),
     alt: `${e.title}. ${e.lines.map(([h, t]) => `${h}: ${t}`).join(' ')}`, sale: e.kind === 'sell', token: rows[0].token, chain: rows[0].chain };
 }
 // One round: new buys, new sales, then sales worth a second look. Returns the cards to post.

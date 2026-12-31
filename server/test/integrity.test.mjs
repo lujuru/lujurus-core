@@ -130,7 +130,6 @@ test('adaptive learning needs distinct closed assets and a matching cohort', () 
   assert.equal(size(),40);
   seed(1,0.4,'climb',31);
   assert.ok(size()>40);
-  assert.equal(size(settings(),1000,1000,100000,'random'),40);
   assert.equal(size({...settings(),learning:false}),40);
   assert.equal(size({...settings(),adaptiveSizing:false}),40);
 });

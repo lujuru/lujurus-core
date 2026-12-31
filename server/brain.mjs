@@ -104,7 +104,7 @@ function learn(quiet) {
   const brain = { at: Date.now(), ready: n >= NEED, samples: n, need: NEED, winRate: p, expectancy: overall, breakeven: (s.stopLossPct + fee) / (s.tp1Pct + s.stopLossPct), weights, table, setups, benched, verdicts, missed, dodged, lessons };
   kv.set('brain', brain);
   if (!quiet && brain.ready && !prev.ready) log('brain', 'lesson', `The Brain has ${n} finished outcomes and now adjusts the Analyst's scores.`);
-  for (const k of benched) if (!(prev.benched || []).includes(k)) log('brain', 'bench', `Benched ${k} setups: they lose on average after costs. Main lane stops buying them until that changes.`);
+  for (const k of benched) if (!(prev.benched || []).includes(k)) log('brain', 'bench', `Benched ${k} setups: they lose on average after costs. The bot stops buying them until that changes.`);
   for (const k of prev.benched || []) if (!benched.includes(k)) log('brain', 'bench', `${k} setups are back: their results recovered.`);
   if (lessons.length && JSON.stringify(lessons) !== JSON.stringify(prev.lessons)) post('brain', 'lesson', { lessons: lessons.slice(0, 3).map(l => l.text), samples: n }, 'brain-lessons');
   return brain;

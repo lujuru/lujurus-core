@@ -47,3 +47,13 @@ export function auditText(a = audit()) {
   if (a.losses.length) L.push('  Biggest losses: ' + a.losses.map(l => `${l.symbol} ${l.pct.toFixed(0)}% (${l.exit_reason})`).join(', '));
   return L.join('\n');
 }
+
+// Is the bot better than luck? The middle result 4 hours later of the coins it chose, against safe coins it passed on.
+// This took the place of the Random part, without buying anything. One result per coin, its first; Random's old picks are left out.
+export function luck(days = 30, now = Date.now()) {
+  const rows = db.prepare(`SELECT chain, token, taken, out_4h v FROM decisions WHERE at >= ? AND done = 1 AND out_4h IS NOT NULL AND ${REVIEWABLE} AND (features LIKE '%"safety":"clean"%' OR features LIKE '%"safety":"warnings"%')
+    AND id NOT IN (SELECT decision_id FROM positions WHERE was_lane = 'random' AND decision_id IS NOT NULL) ORDER BY taken DESC, id`).all(now - days * 864e5);
+  const coins = new Map(); for (const r of rows) { const k = r.chain + r.token; if (!coins.has(k)) coins.set(k, r); }
+  const side = t => { const a = [...coins.values()].filter(r => !!r.taken === t).map(r => r.v * 100).sort((x, y) => x - y), n = a.length; return { n, mid: n ? (a[(n - 1) >> 1] + a[n >> 1]) / 2 : null }; };
+  return { days, bought: side(true), passed: side(false) };
+}

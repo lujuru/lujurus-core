@@ -50,8 +50,8 @@ export const addStop = (p, avg, total, s) => Math.max(p.stop_price || 0, avg * (
 // May this position get more money now? d: the live DEX Screener pair. Returns [dollars, reason].
 export function addMore(p, price, liq, d, s, now = Date.now()) {
   const no = why => [0, why];
-  if (!(s.addUsd > 0) || !(s.maxAdds > 0) || p.lane === 'random') return no('off');
-  if (!s.lanes[p.lane] || !s.chains.includes(p.chain)) return no('lane or chain off');
+  if (!(s.addUsd > 0) || !(s.maxAdds > 0)) return no('off');
+  if (!s.lanes[p.lane] || !s.chains.includes(p.chain)) return no('buying or this chain is off');
   if (p.tp1_done || p.mood === 'weak') return no('profit taken, or the coin looks weak');
   const buys = db.prepare("SELECT at, quote_price FROM fills WHERE position_id = ? AND side = 'buy' ORDER BY id").all(p.id), last = buys.at(-1);
   if (!last || buys.length > s.maxAdds) return no('added enough');

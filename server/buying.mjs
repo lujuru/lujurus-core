@@ -1,6 +1,6 @@
 // Why the desk is or is not buying: the last 24 hours, against the week before. Shown under /bots.
 // Every coin counts once, at the check where it got furthest. It only reads.
-import { db, kv, settings, running, LANES, etDayStart, exitRules, health, parse } from './desk.mjs';
+import { db, kv, settings, running, LANES, etDayStart, health, parse } from './desk.mjs';
 import { sheet, sinceText } from './cards.mjs';
 
 const DAY = 864e5;
@@ -27,15 +27,15 @@ export function buying(now = Date.now()) {
     for (const v of Object.values(parse(d.lanes, {}) || {})) if (/^refused: /.test(v)) { const why = v.slice(9).replace(/\d+ min ago/, 'recently').replace(/^\d+ open and \d+ pending/, 'full'); lost[why] = (lost[why] || 0) + 1; }
   }
   const count = {}; for (const g of best.values()) count[g] = (count[g] || 0) + 1;
-  const buys = (a, b, own) => db.prepare(`SELECT COUNT(DISTINCT chain || token) n FROM positions WHERE opened_at > ? AND opened_at <= ? AND lane ${own ? '!=' : '='} 'random'`).get(a, b).n;
+  const buys = (a, b) => db.prepare(`SELECT COUNT(DISTINCT chain || token) n FROM positions WHERE opened_at > ? AND opened_at <= ? AND COALESCE(was_lane, '') != 'random'`).get(a, b).n;
   const seen = (a, b) => db.prepare('SELECT COUNT(DISTINCT chain || token) n FROM decisions WHERE at > ? AND at <= ?').get(a, b).n;
   const first = db.prepare('SELECT MIN(at) t FROM decisions').get().t || now, days = Math.min(7, Math.floor((now - DAY - first) / DAY));
   let weekSeen = 0; for (let k = 1; k <= days; k++) weekSeen += seen(now - (k + 1) * DAY, now - k * DAY);
   const brain = kv.get('brain', {}) || {}, today = etDayStart();
-  return { on: running(), checked: best.size, usualChecked: days ? weekSeen / days : null, bought: buys(now - DAY, now, true), usualBought: days ? buys(now - (days + 1) * DAY, now - DAY, true) / days : null, random: buys(now - DAY, now, false), days,
+  return { on: running(), checked: best.size, usualChecked: days ? weekSeen / days : null, bought: buys(now - DAY, now), usualBought: days ? buys(now - (days + 1) * DAY, now - DAY) / days : null, days,
     reasons: RANK.filter(g => g !== 'bought' && count[g]).map(g => [REASONS[g], count[g]]).sort((a, b) => b[1] - a[1]), lost: Object.entries(lost).sort((a, b) => b[1] - a[1]).slice(0, 4),
     stopped: Object.keys(LANES).filter(id => s.lanes[id] && kv.get('daystop-' + id) === today).map(id => LANES[id].name), benched: s.benchLosers ? brain.benched || [] : [], minScore: s.minScore,
-    lanes: Object.keys(LANES).filter(id => s.lanes[id]).map(id => [LANES[id].name, db.prepare("SELECT COUNT(*) n FROM positions WHERE lane = ? AND status = 'open'").get(id).n, exitRules(id, s).maxOpen]) };
+    lanes: Object.keys(LANES).filter(id => s.lanes[id]).map(id => [LANES[id].name, db.prepare("SELECT COUNT(*) n FROM positions WHERE lane = ? AND status = 'open'").get(id).n, s.maxOpen]) };
 }
 export function buyingBlocks(b = buying()) {
   const usual = n => n == null ? '' : ` · usual ${n < 10 ? n.toFixed(1) : Math.round(n)}`;
@@ -44,7 +44,7 @@ export function buyingBlocks(b = buying()) {
     b.reasons.length && { head: 'Why the others were not bought' }, b.reasons.length && { rows: b.reasons.map(([k, n]) => [k, String(n)]) },
     b.lost.length && { head: 'Limits that said no' }, b.lost.length && { rows: b.lost.map(([k, n]) => [k[0].toUpperCase() + k.slice(1), String(n)]) }];
 }
-export const buyingText = b => `Last 24 hours: ${b.checked} coins checked (usual ${b.usualChecked == null ? 'unknown' : Math.round(b.usualChecked)}), ${b.bought} bought (usual ${b.usualBought == null ? 'unknown' : b.usualBought.toFixed(1)}), ${b.random} by Random. Desk ${b.on ? 'on' : 'off'}. ${b.stopped.length ? 'Loss limit: ' + b.stopped.join(', ') + '. ' : ''}${b.benched.length ? 'Benched: ' + b.benched.join(', ') + '. ' : ''}${b.reasons.map(([k, n]) => `${k} ${n}`).join('; ')}. ${b.lost.map(([k, n]) => `${k} ${n}`).join('; ')}`;
+export const buyingText = b => `Last 24 hours: ${b.checked} coins checked (usual ${b.usualChecked == null ? 'unknown' : Math.round(b.usualChecked)}), ${b.bought} bought (usual ${b.usualBought == null ? 'unknown' : b.usualBought.toFixed(1)}). Desk ${b.on ? 'on' : 'off'}. ${b.stopped.length ? 'Loss limit: ' + b.stopped.join(', ') + '. ' : ''}${b.benched.length ? 'Benched: ' + b.benched.join(', ') + '. ' : ''}${b.reasons.map(([k, n]) => `${k} ${n}`).join('; ')}. ${b.lost.map(([k, n]) => `${k} ${n}`).join('; ')}`;
 // John, Dec 28: he likes constant updates, and hours without a message look like a dead bot. After 30 minutes without a
 // trade, and every 30 minutes until the next one: what it looked at since, the coins that came closest and why not. No ping.
 const EVERY = 30 * 60e3;
@@ -59,7 +59,7 @@ export function updateCard(now = Date.now()) {
   for (const d of db.prepare('SELECT chain, token, symbol, verdict, score, base_score, steps, features, lanes, taken FROM decisions WHERE at > ? ORDER BY score DESC').iterate(from)) if (!best.has(d.chain + d.token)) best.set(d.chain + d.token, d);
   const judged = [...best.values()], old = judged.filter(d => parse(d.features, {}).old).length, close = judged.slice(0, 4).map(d => [d.symbol || 'Unnamed', `${Math.round(d.score)} of 100`, null, REASONS[gate(d, s)]]);
   const open = db.prepare("SELECT symbol, lane, entry_price, last_price FROM positions WHERE status = 'open' ORDER BY id DESC").all();
-  const held = open.slice(0, 4).map(p => [`${p.symbol}, ${LANES[p.lane]?.name || p.lane}`, p.last_price > 0 && p.entry_price > 0 ? pct((p.last_price / p.entry_price - 1) * 100) : 'no price yet']);
+  const held = open.slice(0, 4).map(p => [p.symbol, p.last_price > 0 && p.entry_price > 0 ? pct((p.last_price / p.entry_price - 1) * 100) : 'no price yet']);
   const title = !on ? 'The trade bot is switched off' : looked ? `Running. Looked at ${looked} coin${looked === 1 ? '' : 's'}, bought none` : 'Running, but no coin was checked';
   const says = `Last ${sinceText(now - from)}. Watching ${pool} coins, ${open.length} position${open.length === 1 ? '' : 's'} open.${last ? ` Last trade ${sinceText(now - last)} ago.` : ''}${old ? ` ${old} older coin${old === 1 ? '' : 's'} started moving.` : ''}`;
   const list = rows => rows.map(r => `${r[0]} ${r[1]}${r[3] ? ` (${r[3].toLowerCase()})` : ''}`).join('; ');

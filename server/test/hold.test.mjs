@@ -20,7 +20,7 @@ test('the verdict comes from what is behind the coin, never from its price', () 
 test('a strong coin that stands still is held for days, an ordinary one is let go after two', () => {
   assert.equal(at('strong', 1.02, 9 * DAY).reason, null); assert.equal(at('normal', 1.02, 1.5 * DAY).reason, null); assert.equal(at('normal', 1.02, 2.1 * DAY).reason, 'TIME_STOP');
   assert.equal(at('strong', 1.5, 15 * DAY, { tp1_done: 1, stop_price: 1.02, peak_price: 1.5 }).reason, null, 'strong and in profit has no end date');
-  assert.equal(at('strong', 0.98, 15 * DAY).reason, 'MAX_HOLD');
+  assert.equal(at('strong', 0.98, 31 * DAY).reason, 'MAX_HOLD');
 });
 test('real losses are still cut', () => {
   assert.equal(at('strong', 0.8, DAY).reason, 'STOP_LOSS', 'strong coins get no extra room to fall'); assert.equal(at('normal', 0.84, DAY).reason, 'STOP_LOSS');
@@ -46,7 +46,7 @@ test('the verdict is saved with the position', () => {
   judge(get(), alive); assert.equal(get().mood, 'strong'); assert.match(get().health_why, /pool kept its money/);
   for (let i = 0; i < 12; i++) judge(get(), dying); assert.notEqual(get().mood, 'strong');
 });
-test('new limits are the default', () => { assert.equal(DEFAULTS.maxHoldHours, 336); assert.equal(DEFAULTS.timeStopMin, 2880); });
+test('new limits are the default', () => { assert.equal(DEFAULTS.maxHoldHours, 720); assert.equal(DEFAULTS.trailPct, 35); assert.equal(DEFAULTS.timeStopMin, 2880); });
 test('a part-sale that is still waiting never holds up a full exit', async () => {
   const { closeByYou } = await import('../manager.mjs');
   const id = +db.prepare("INSERT INTO positions (lane, chain, token, symbol, opened_at, entry_price, cost_usd, qty, remaining, status) VALUES ('main','solana','part','PART',1,1,40,40,40,'open')").run().lastInsertRowid;

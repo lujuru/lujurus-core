@@ -13,7 +13,7 @@ import { startBrain, relearn } from './brain.mjs';
 import { diary } from './debrief.mjs';
 import { posts } from './posts.mjs';
 import { startBackup, backups, reviewText } from './backup.mjs';
-import { audit } from './audit.mjs';
+import { audit, luck } from './audit.mjs';
 import { replaceToken } from './token.mjs';
 import { startAlerts, alertStatus, saveAlerts, testAlert } from './alerts.mjs';
 
@@ -30,7 +30,7 @@ export function startDesk(dataDir, { searchDiscord } = {}) {
 }
 
 export function positionOut(p) {
-  const { stopLossPct, tp1Pct } = exitRules(p.lane, settings());
+  const { stopLossPct, tp1Pct } = exitRules(p, settings());
   const value = p.status === 'open' ? p.remaining * (p.last_price || p.entry_price) : 0;
   const pnl = p.status === 'open' ? value + p.proceeds_usd - p.cost_usd : p.pnl_usd;
   return { ...p, rules: { stopLossPct, tp1Pct }, value, pnl, pnlPct: p.cost_usd ? pnl / p.cost_usd * 100 : null, move: p.last_price ? (p.last_price / p.entry_price - 1) * 100 : null, exitText: p.exit_reason ? reasonText(p.exit_reason) : null };
@@ -78,7 +78,7 @@ async function overview() {
       pool, analysed: counts.reduce((a, c) => a + c.n, 0), buySignals: (counts.find(c => c.verdict === 'BUY') || {}).n || 0,
       ...orderFlow(since),
       sizing: { active: s.learning && s.adaptiveSizing, minLane: MIN_LANE, minGroup: MIN_GROUP, cap: s.maxPositionUsd,
-        counts: Object.fromEntries(lanes.filter(l => l.enabled && l.id !== 'random').map(l => [l.name,history(l.id,s,Date.now()).length])) },
+        counts: Object.fromEntries(lanes.filter(l => l.enabled).map(l => [l.name,history(l.id,s,Date.now()).length])) },
       open: open.length, closedToday: db.prepare("SELECT COUNT(*) n FROM positions WHERE status = 'closed' AND closed_at >= ?").get(since).n,
       learned: b.samples || 0, alertsSent: kv.get('alert-sent', null),
     },
@@ -99,7 +99,7 @@ function brainOut() {
   const b = kv.get('brain', {}), s = settings();
   const laneCompare = Object.keys(LANES).map(id => ({ id, name: LANES[id].name, ...laneStats(id) }));
   const versions = db.prepare("SELECT version, lane, COUNT(*) n, SUM(CASE WHEN pnl_usd > 0 THEN 1 ELSE 0 END) w, SUM(pnl_usd) pnl FROM positions WHERE status = 'closed' GROUP BY version, lane ORDER BY MAX(closed_at) DESC LIMIT 30").all();
-  return { ...b, trades: kv.get('trade-lessons', null), diary: diary(20), stops: kv.get('diary-stops', []), audit: audit(7), laneCompare, versions, current: version(s), settings: { stopLossPct: s.stopLossPct, tp1Pct: s.tp1Pct, feePct: s.feePct, slipPct: s.slipPct } };
+  return { ...b, trades: kv.get('trade-lessons', null), diary: diary(20), stops: kv.get('diary-stops', []), audit: audit(7), luck: luck(), laneCompare, versions, current: version(s), settings: { stopLossPct: s.stopLossPct, tp1Pct: s.tp1Pct, feePct: s.feePct, slipPct: s.slipPct } };
 }
 
 function reset(what) {
@@ -115,7 +115,7 @@ function reset(what) {
     db.prepare('DELETE FROM equity WHERE lane = ?').run(id);
     kv.set('start-' + id, s.startBalance);
   }
-  log('bridge', 'reset', `${what === 'all' ? 'All lanes' : LANES[what].name + ' lane'} reset to ${'$' + s.startBalance.toLocaleString('en-US')} by you. The Brain keeps what it learned.`);
+  log('bridge', 'reset', `The bot was reset to ${'$' + s.startBalance.toLocaleString('en-US')} by you. The Brain keeps what it learned.`);
   return { ok: true };
 }
 

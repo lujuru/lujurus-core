@@ -1,5 +1,5 @@
 // Analyst: takes coins from the Scanner's pool and thinks each one through, step by step, saving every step
-// so HQ can replay exactly what it saw and why it decided. Verdicts: BUY (hand to the lanes), WATCH, REJECT.
+// so HQ can replay exactly what it saw and why it decided. Verdicts: BUY (hand to Risk), WATCH, REJECT.
 //   1 Scanner      where the coin was found and how old it is
 //   2 Basics     liquidity, market cap, age, sellers present (no network needed)
 //   3 Chart      1-minute candles (GeckoTerminal), or the Scanner's own price history: how far it already ran,

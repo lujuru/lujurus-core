@@ -35,33 +35,31 @@ const c = await import('../commands.mjs'), alerts = await import('../alerts.mjs'
 test.after(() => { fs.rmSync(dir, { recursive: true, force: true }); setTimeout(() => process.exit(), 200).unref(); });
 const open = () => db.prepare("SELECT lane, symbol FROM positions WHERE status = 'open' ORDER BY id").all().map(r => r.lane + ' ' + r.symbol).sort();
 
-test('each coin reaches the right lanes, and no others', async () => {
+test('each coin is bought once, and only the ones that move', async () => {
   await scan(); await think(); await risk(); await fill();
   const d = s => db.prepare('SELECT * FROM decisions WHERE symbol = ? ORDER BY id DESC').get(s);
   assert.equal(d('DOG').verdict, 'BUY', d('DOG').steps); assert.equal(d('SKY').verdict, 'BUY', d('SKY').steps); assert.match(d('SKY').steps, /-day-old coin that just started moving/);
   assert.equal(d('OLD'), undefined);
-  const got = open(); for (const x of ['main DOG', 'runner DOG', 'main SKY', 'runner SKY', 'revival SKY']) assert.ok(got.includes(x), got.join());
-  assert.ok(!got.includes('revival DOG'), 'Revival takes older coins only');
+  assert.deepEqual(open(), ['main DOG', 'main SKY']);
 });
 test('Discord, HQ and the commands agree about it', async () => {
   const [, hq] = await traderApi('GET', '/api/trader/positions', new URLSearchParams('status=open'));
-  const sky = hq.positions.find(p => p.symbol === 'SKY' && p.lane === 'revival'); assert.deepEqual(sky.rules, { stopLossPct: 15, tp1Pct: 100 });
-  const m = c.positionsMessage(sky.id); assert.ok(m.files.length && /SKY, Revival lane/.test(m.alt));
+  const sky = hq.positions.find(p => p.symbol === 'SKY'); assert.deepEqual(sky.rules, { stopLossPct: 15, tp1Pct: 35 });
+  const m = c.positionsMessage(sky.id); assert.ok(m.files.length && /^SKY: /.test(m.alt));
   assert.match(c.whyMessage(sky.id).alt, /older coin that suddenly moves/);
   assert.match((await c.coinMessage(coins.SKY.t)).alt, /^SKY/);
   assert.match((await c.coinMessage(coins.OLD.t)).alt, /not moving right now/);
   assert.equal((await c.botsMessage()).components[0].components[0].options.length, 10);
-  const [, o] = await traderApi('GET', '/api/trader', new URLSearchParams()); assert.deepEqual(o.lanes.map(l => l.id), ['main', 'runner', 'revival', 'early', 'momentum', 'random']);
+  const [, o] = await traderApi('GET', '/api/trader', new URLSearchParams()); assert.deepEqual(o.lanes.map(l => l.id), ['main']);
   assert.ok((await alerts.tradeJob('buy', sky.id)()).png.length > 1000);
 });
-test('on a 4x run Main sells while Runner and Revival keep riding, then lock in the gain', async () => {
-  const step = async k => { for (const x of ['SKY', 'DOG']) coins[x].price = { SKY: 0.002, DOG: 0.0002 }[x] * k; await manage(); await fill(); };
-  for (const k of [1.4, 1.1, 2.1, 4, 2.2]) await step(k);
-  const pos = l => db.prepare('SELECT * FROM positions WHERE lane = ? ORDER BY id').get(l);
-  for (const l of ['main', 'runner', 'revival']) { assert.equal(pos(l).status, 'closed', l); assert.ok(pos(l).pnl_usd > 0, l); }
-  assert.equal(pos('runner').exit_reason, 'TRAILING_STOP'); assert.ok(pos('runner').pnl_usd > pos('main').pnl_usd, `${pos('runner').pnl_usd} ${pos('main').pnl_usd}`);
+test('on a 4x run it banks half, rides the rest through a dip, then locks in the gain', async () => {
+  const step = async k => { for (const x of ['SKY', 'DOG']) coins[x].price = { SKY: 0.002, DOG: 0.0002 }[x] * k; await manage(); await fill(); }, sky = () => db.prepare("SELECT * FROM positions WHERE symbol = 'SKY'").get();
+  for (const k of [1.4, 1.1, 2.1, 4, 3]) await step(k);
+  assert.equal(sky().status, 'open', 'a 25% dip does not end the ride'); assert.equal(sky().tp1_done, 1); await step(2.2);
+  const p = sky(); assert.equal(p.status, 'closed'); assert.equal(p.exit_reason, 'TRAILING_STOP'); assert.ok(p.pnl_usd > p.cost_usd * 0.5, String(p.pnl_usd));
   kv.set('channel-jobs', { w: { channels: { conviction: '555' } } }); kv.set('ping-user', '77');
-  db.prepare("UPDATE positions SET conviction = 'x' WHERE id = ?").run(pos('revival').id); const win = await alerts.followJob('sell', pos('revival').id, Date.now())(); assert.equal(win.to, '555'); assert.match(win.msg.content, /^I sold SKY for \+\$/);
+  db.prepare("UPDATE positions SET conviction = 'x' WHERE id = ?").run(p.id); const win = await alerts.followJob('sell', p.id, Date.now())(); assert.equal(win.to, '555'); assert.match(win.msg.content, /^I sold SKY for \+\$/);
 });
 test('the Scanner notices a coin it once knew when it wakes up, and the Brain learns from old coins too', async () => {
   assert.ok(db.prepare("SELECT 1 FROM known WHERE token = ?").get(coins.SKY.t));

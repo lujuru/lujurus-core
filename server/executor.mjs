@@ -66,7 +66,7 @@ function buy(o, price, liq, s) {
   if (Date.now() - o.at > 3 * 60e3) { giveUp(o, 'too old: the signal went stale before a price came back'); return false; }
   if (liq < s.minLiquidity) { giveUp(o, 'pool below minimum liquidity at fill'); return false; }
   const signal = db.prepare('SELECT at, version, score, setup, mcap, price FROM decisions WHERE id = ?').get(o.decision_id);
-  if (!signal || signal.version !== version(s) || (o.lane !== 'random' && Date.now() - signal.at > 180000)) {
+  if (!signal || signal.version !== version(s) || Date.now() - signal.at > 180000) {
     giveUp(o, 'signal expired or strategy changed'); return false;
   }
   const [ok, reason, cap] = check(o.lane, { ...o, ...signal, liq }, s, true);
@@ -84,7 +84,7 @@ function buy(o, price, liq, s) {
     .run(pid, Date.now(), price, f.fill, f.qty, o.usd, f.fee, f.impact * 100, o.reason);
   db.prepare("UPDATE orders SET status = 'filled', position_id = ?, done_at = ? WHERE id = ?").run(pid, Date.now(), o.id);
   db.prepare('UPDATE decisions SET taken = 1 WHERE id = ?').run(o.decision_id);
-  const text = `${o.lane} lane bought ${usd(o.usd)} of ${o.symbol} at ${price.toPrecision(4)} (fill ${f.fill.toPrecision(4)}, fee ${usd(f.fee)}, impact ${(f.impact * 100).toFixed(2)}%).`;
+  const text = `Bought ${usd(o.usd)} of ${o.symbol} at ${price.toPrecision(4)} (fill ${f.fill.toPrecision(4)}, fee ${usd(f.fee)}, impact ${(f.impact * 100).toFixed(2)}%).`;
   log('executor', 'buy', text, pid);
   post('executor', 'trade', { side: 'buy', lane: o.lane, symbol: o.symbol, chain: o.chain, token: o.token, usd: o.usd, price, position: pid, reason: o.reason });
   return true;
@@ -109,7 +109,7 @@ function add(o, price, liq, s) {
     .run(avg, avg / p.entry_price, f.qty, qty, total, total, stop, price, Date.now(), p.id);
   db.prepare("INSERT INTO fills (position_id, at, side, quote_price, fill_price, qty, usd, fee_usd, impact_pct, reason) VALUES (?, ?, 'buy', ?, ?, ?, ?, ?, ?, ?)").run(p.id, Date.now(), price, f.fill, f.qty, money, f.fee, f.impact * 100, o.reason);
   db.prepare("UPDATE orders SET status = 'filled', usd = ?, done_at = ? WHERE id = ?").run(money, Date.now(), o.id);
-  log('executor', 'add', `${p.lane} lane added ${usd(money)} to ${p.symbol}: ${o.reason}. ${usd(total)} in now, stop raised.`, p.id);
+  log('executor', 'add', `Added ${usd(money)} to ${p.symbol}: ${o.reason}. ${usd(total)} in now, stop raised.`, p.id);
   post('executor', 'trade', { side: 'add', lane: p.lane, symbol: p.symbol, chain: p.chain, token: p.token, usd: money, price, position: p.id, reason: o.reason });
   return true;
 }
@@ -141,8 +141,8 @@ function sell(o, price, liq, s) {
   db.prepare("UPDATE orders SET status = 'filled', done_at = ?, note = ? WHERE id = ?").run(Date.now(), note, o.id);
   const pnl = closing ? proceeds - pos.cost_usd : null;
   const text = closing
-    ? `${pos.lane} lane sold ${pos.symbol} (${reasonText(o.reason)}). P&L ${pnl >= 0 ? '+' : ''}${usd(pnl)} (${((proceeds / pos.cost_usd - 1) * 100).toFixed(1)}%).`
-    : `${pos.lane} lane took profit on ${Math.round(o.fraction * 100)}% of ${pos.symbol}: ${usd(f.usd)} back. Stop moved to break-even.`;
+    ? `Sold ${pos.symbol} (${reasonText(o.reason)}). P&L ${pnl >= 0 ? '+' : ''}${usd(pnl)} (${((proceeds / pos.cost_usd - 1) * 100).toFixed(1)}%).`
+    : `Took profit on ${Math.round(o.fraction * 100)}% of ${pos.symbol}: ${usd(f.usd)} back. Stop moved to break-even.`;
   log('executor', closing ? 'sell' : 'partial', text + (note ? ` (${note})` : ''), pos.id);
   post('executor', 'trade', { side: closing ? 'sell' : 'partial', lane: pos.lane, symbol: pos.symbol, chain: pos.chain, token: pos.token, usd: f.usd, pnl, reason: o.reason, position: pos.id });
   return true;

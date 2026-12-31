@@ -2,7 +2,7 @@
 // It works through every closed trade in the background, a pool every 30 seconds so the free price source is not
 // overused, follows each coin for 7 days after the sale, and posts one report when the first pass is done.
 // Prices are 15-minute closes with at least $500 traded, so one odd trade does not count as a peak. It changes no setting.
-import { db, kv, get, settings, exitRules, CHAINS, sameAddress } from './desk.mjs';
+import { db, kv, get, settings, RIDE, CHAINS, sameAddress } from './desk.mjs';
 import { decide } from './manager.mjs';
 import { tradeLessons } from './hold.mjs';
 import { sheet, coinLabel, colors as C, pct } from './cards.mjs';
@@ -12,7 +12,8 @@ const DAY = 864e5, FOLLOW = 7 * DAY, STEP = 15 * 60e3, MIN_VOL = 500, ENOUGH = 3
 export const MORE_PLANS = [['quick', 'Quick: all out at +25%', s => ({ ...s, tp1Pct: 25, tp1SellPct: 100, timeStopMin: 60 })], ['half', 'Half out at +35%, hold the rest for days', s => ({ ...s, tp1SellPct: 50, trailPct: 50, timeStopMin: 1e9, maxHoldHours: 336 })],
   ['tight', 'Tighter stop (8%), hold winners', s => ({ ...s, stopLossPct: 8, trailPct: 35, timeStopMin: 1440, maxHoldHours: 336 })], ['hour', 'Old rules: 1 hour, 24 hours', s => ({ ...s, timeStopMin: 60, maxHoldHours: 24 })]];
 export const PLANS = [['now', 'Your exit settings', s => s], ['wide', 'Wider stop (25%)', s => ({ ...s, stopLossPct: 25 })],
-  ['patient', 'More patient', s => ({ ...s, tp1Pct: 60, tp1SellPct: 33, trailPct: 30, timeStopMin: 240, maxHoldHours: 72 })], ['runner', 'Runner rules', s => exitRules('runner', s)]];
+  ['patient', 'More patient', s => ({ ...s, tp1Pct: 60, tp1SellPct: 33, trailPct: 30, timeStopMin: 240, maxHoldHours: 72 })], ['runner', 'Conviction rules: hold for a big run', s => ({ ...s, ...RIDE })],
+  ['before', 'Rules before Dec 31', s => ({ ...s, trailPct: 20, timeStopMin: 2880, maxHoldHours: 336 })]];
 const table = () => db.exec('CREATE TABLE IF NOT EXISTS after_sale (position_id INTEGER PRIMARY KEY, sold REAL, high REAL, high_at INTEGER, low REAL, last REAL, trades INTEGER, plans TEXT, checked INTEGER, tries INTEGER DEFAULT 0)');
 
 // The same buy, sold by other rules, on the same prices. Result in % after fees and slippage; both sides cost the same for every plan.
@@ -69,16 +70,16 @@ const mean = a => a.reduce((x, y) => x + y, 0) / (a.length || 1);
 const WHY = { STOP_LOSS: 'Stop loss', TIME_STOP: 'Went nowhere', TRAILING_STOP: 'Trailing stop', BREAKEVEN_STOP: 'Break-even stop', LIQUIDITY_PULLED: 'Liquidity pulled', MAX_HOLD: 'Held too long', TURNED_WEAK: 'Turned weak' };
 export function findings() {
   table();
-  const rows = db.prepare(`SELECT p.id, p.lane, p.symbol, p.name, p.chain, p.token, p.opened_at, p.closed_at, p.exit_reason, p.pnl_usd, p.cost_usd, a.* FROM positions p JOIN after_sale a ON a.position_id = p.id WHERE p.status = 'closed' AND a.checked IS NOT NULL ORDER BY p.closed_at`).all();
+  const rows = db.prepare(`SELECT p.id, p.was_lane, p.symbol, p.name, p.chain, p.token, p.opened_at, p.closed_at, p.exit_reason, p.pnl_usd, p.cost_usd, a.* FROM positions p JOIN after_sale a ON a.position_id = p.id WHERE p.status = 'closed' AND a.checked IS NOT NULL ORDER BY p.closed_at`).all();
   const total = db.prepare("SELECT COUNT(*) n FROM positions WHERE status = 'closed'").get().n;
   const up = r => r.high ? (r.high / r.sold - 1) * 100 : null;
   // One line per coin: the sale it ran furthest from.
   const best = new Map(); for (const r of rows) { const k = r.chain + r.token, v = up(r); if (!best.has(k) || (v ?? -1e9) > (up(best.get(k)) ?? -1e9)) best.set(k, r); }
   const coins = [...best.values()].map(r => ({ ...r, up: up(r) })).sort((a, b) => (b.up ?? -1e9) - (a.up ?? -1e9));
   const reasons = Object.entries(Object.groupBy(rows, r => r.exit_reason)).map(([k, v]) => ({ k, n: v.length, ran: v.filter(r => up(r) >= 50).length })).filter(x => x.n >= 5).sort((a, b) => b.n - a.n).slice(0, 5);
-  // Plans: one buy per coin and hour, no Random picks. A plan must beat today's rules in the older half and the newer half.
-  const buys = new Map(); for (const r of rows) if (r.plans && r.lane !== 'random') { const k = r.chain + r.token + Math.floor(r.opened_at / 3600e3); if (!buys.has(k)) buys.set(k, JSON.parse(r.plans)); }
-  const tests = [...buys.values()], half = tests.length >> 1;
+  // Plans: one buy per coin and hour, no random picks. A plan must beat today's rules in the older half and the newer half.
+  const buys = new Map(); for (const r of rows) if (r.plans && r.was_lane !== 'random') { const k = r.chain + r.token + Math.floor(r.opened_at / 3600e3); if (!buys.has(k)) buys.set(k, JSON.parse(r.plans)); }
+  const tests = [...buys.values()].filter(t => PLANS.every(([id]) => Number.isFinite(t[id]))), half = tests.length >> 1;
   const plans = PLANS.map(([id, name]) => ({ id, name, avg: mean(tests.map(t => t[id])), old: mean(tests.slice(0, half).map(t => t[id])), recent: mean(tests.slice(half).map(t => t[id])) })), base = plans[0];
   const better = tests.length >= ENOUGH ? plans.slice(1).filter(p => p.old > base.old && p.recent > base.recent).sort((a, b) => b.avg - a.avg)[0] || null : null;
   return { total, checked: rows.length, coins, reasons, tests: tests.length, plans, better };
