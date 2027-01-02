@@ -177,7 +177,7 @@ const GOPLUS = { bsc: 56, base: 8453, robinhood: 4663, ethereum: 1 };
 function goplusReport(chain, token) {
   if (!GOPLUS[chain]) return Promise.resolve({ state: 'unknown', detail: 'No free safety check for this chain', source: null });
   return cached('g:' + chain + token, 20 * 60e3, async () => {
-    const j = await get(`https://api.gopluslabs.io/api/v1/token_security/${GOPLUS[chain]}?contract_addresses=${token}`, 'goplus', me);
+    const j = await get(`https://api.gopluslabs.io/api/v1/token_security/${GOPLUS[chain]}?contract_addresses=${token}`, 'goplus', me, { patient: 15e3 });
     if (j.code !== 1) { broke('goplus', `GoPlus answered code ${j.code}`); throw new Error('GoPlus is busy'); }
     return goplusVerdict(Object.values(j.result || {})[0]);
   });

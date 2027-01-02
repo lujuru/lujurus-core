@@ -21,6 +21,6 @@ test('coins that move get every other place, and the others still get their turn
   assert.deepEqual(queue([row('a', {}), row('b', {}), row('c', up), row('d', up), row('e', {})]).map(r => r.key), ['c', 'a', 'd', 'b', 'e']);
 });
 test('GeckoTerminal is asked one thing at a time', () => {
-  const t = 1e12; assert.equal(gapFor('gecko', true, t), 0); assert.equal(gapFor('gecko', false, t + 100), null, 'a chart does not wait'); assert.equal(gapFor('gecko', true, t + 500), 6000); assert.equal(gapFor('gecko', true, t + 1000), 12000); assert.equal(gapFor('dex', false, t), 0);
+  const t = 1e12; assert.equal(gapFor('gecko', true, t), 0); assert.equal(gapFor('gecko', false, t + 100), null, 'a chart does not wait'); assert.equal(gapFor('gecko', true, t + 500), 7500); assert.equal(gapFor('gecko', true, t + 1000), 15000); assert.equal(gapFor('dex', false, t), 0);
   assert.equal(gapFor('gecko', false, t + 60e3), 0);
 });
