@@ -21,10 +21,10 @@ import { newsItems } from './feeds.mjs';
 import { signsOfLife } from './life.mjs';
 import { fromTrades } from './hold.mjs';
 import { holdPoints } from './study.mjs';
-import { db, get, settings, running, log, kv, version, buckets, CHAINS, num, usd, rpc, wakingUp, parse } from './desk.mjs';
+import { db, get, broke, settings, running, log, kv, version, buckets, CHAINS, num, usd, rpc, wakingUp, parse } from './desk.mjs';
 
-const ROUND = 30e3, PER_ROUND = 8;
-const RECHECK = { BUY: 10 * 60e3, WATCH: 3 * 60e3, REJECT: 8 * 60e3, BASICS: 20 * 60e3 };
+const ROUND = 30e3, PER_ROUND = 12, LOOKS = 250;   // full checks a round; and how many coins get the quick first look, which asks nobody anything
+const RECHECK = { BUY: 10 * 60e3, WATCH: 3 * 60e3, REJECT: 8 * 60e3, BASICS: 2 * 60e3 };
 let me = null, discordSearch = null;
 const cache = new Map();   // url-ish key -> { at, v }
 const cached = async (key, ms, fn) => { const c = cache.get(key); if (c && Date.now() - c.at < ms) return c.v; const v = await fn(); cache.set(key, { at: Date.now(), v }); return v; };
@@ -39,9 +39,9 @@ export function startAnalyst({ searchDiscord } = {}) {
 
 /* ---------- chart math ---------- */
 const ema = (xs, n) => { const k = 2 / (n + 1); let e = xs[0]; for (const x of xs) e = x * k + e * (1 - k); return e; };
-async function candles(chain, pair) {
+async function candles(chain, pair, patient) {
   return cached('c:' + chain + ':' + pair, 150e3, async () => {
-    const j = await get(`https://api.geckoterminal.com/api/v2/networks/${CHAINS[chain].gecko}/pools/${pair}/ohlcv/minute?aggregate=1&limit=90&currency=usd`, 'gecko', me);
+    const j = await get(`https://api.geckoterminal.com/api/v2/networks/${CHAINS[chain].gecko}/pools/${pair}/ohlcv/minute?aggregate=1&limit=90&currency=usd`, 'gecko', me, { patient });
     const list = (j.data && j.data.attributes && j.data.attributes.ohlcv_list) || [];
     return list.map(c => ({ t: c[0] * 1000, o: +c[1], h: +c[2], l: +c[3], c: +c[4], v: +c[5] })).sort((a, b) => a.t - b.t);
   });
@@ -146,26 +146,39 @@ function rugReport(token) {
 async function otherSafety(chain, token) {
   const parts = [goplusReport(chain, token)];
   if (CHAINS[chain]?.hp) parts.push(sellTest(chain, token));
-  const all = await Promise.allSettled(parts), got = all.filter(x => x.status === 'fulfilled' && x.value.state !== 'unknown').map(x => x.value);
+  const all = await Promise.allSettled(parts), got = settleSale(all.filter(x => x.status === 'fulfilled' && x.value.state !== 'unknown').map(x => x.value));
   if (!got.length) { const bad = all.find(x => x.status === 'rejected'); if (bad) throw bad.reason; return all[0].value; }
   const rank = { danger: 2, warnings: 1, clean: 0 }, worst = got.slice().sort((a, b) => rank[b.state] - rank[a.state])[0];
   return { ...Object.assign({}, ...got.slice().reverse()), state: worst.state, source: got.map(x => x.source).join(' + '), detail: worst.state === 'danger' ? worst.detail : got.map(x => x.detail).join('; ') };
 }
-function sellTest(chain, token) {
-  return cached('h:' + chain + token, 30 * 60e3, async () => {
-    const j = await get(`https://api.honeypot.is/v2/IsHoneypot?address=${token}&chainID=${CHAINS[chain].hp}`, 'honeypot', me);
-    const hp = j.honeypotResult && j.honeypotResult.isHoneypot, sell = num(j.simulationResult && j.simulationResult.sellTax), buy = num(j.simulationResult && j.simulationResult.buyTax);
-    if (hp) return { state: 'danger', detail: 'Cannot be sold (honeypot)', source: 'honeypot.is' };
-    if (sell != null && sell > 10) return { state: 'danger', detail: `Sell tax ${sell.toFixed(0)}%`, source: 'honeypot.is' };
-    return { state: (sell || 0) > 3 || (buy || 0) > 3 ? 'warnings' : 'clean', detail: `Buy tax ${buy ?? '?'}%, sell tax ${sell ?? '?'}%`, source: 'honeypot.is' };
-  });
+// honeypot.is's answer as a verdict. Jan 2: it said "honeypot" about coins that sell all day (KEYCAT with 818,000 holders, SOL on BNB),
+// with no tax and no failed sale, and that alone rejected them. Its own replay of real holders' sales tells those apart from a trap:
+// when at least 500 holders could sell, under 5% could not and nothing was siphoned, the verdict is only 'disputed', and GoPlus has to agree
+// that it can be sold. A test that could not run used to count as clean. It is unknown.
+export function sellVerdict(j) {
+  const source = 'honeypot.is', unknown = detail => ({ state: 'unknown', detail, source });
+  if (!j) return unknown('honeypot.is cannot test this kind of pool');
+  const hp = j.honeypotResult?.isHoneypot, sell = num(j.simulationResult?.sellTax), buy = num(j.simulationResult?.buyTax), h = j.holderAnalysis || {}, sold = +h.successful || 0, stuck = +h.failed || 0;
+  if (sell != null && sell > 10) return { state: 'danger', detail: `Sell tax ${sell.toFixed(0)}%`, source };
+  if (hp) {
+    const fine = j.simulationSuccess === true && sell != null && buy != null && buy <= 10 && !/revert/i.test(j.honeypotResult.honeypotReason || '') && sold >= 500 && stuck / (sold + stuck) < 0.05 && h.siphoned != null && !(+h.siphoned > 0) && !(+h.highestTax > 10);
+    return fine ? { state: 'disputed', detail: `honeypot.is doubts it, but ${sold.toLocaleString('en-US')} of ${(sold + stuck).toLocaleString('en-US')} holders could sell`, source } : { state: 'danger', detail: 'Cannot be sold (honeypot)', source };
+  }
+  if (j.simulationSuccess !== true || hp == null) return unknown('honeypot.is could not run its test sale');
+  return { state: (sell || 0) > 3 || (buy || 0) > 3 ? 'warnings' : 'clean', detail: `Buy tax ${buy ?? '?'}%, sell tax ${sell ?? '?'}%`, source };
+}
+const sellTest = (chain, token) => cached('h:' + chain + token, 30 * 60e3, async () => sellVerdict(await get(`https://api.honeypot.is/v2/IsHoneypot?address=${token}&chainID=${CHAINS[chain].hp}`, 'honeypot', me, { missing: true })));
+// A disputed sell test is a warning when GoPlus looked too and found nothing dangerous. Otherwise it stays a no.
+export function settleSale(list) {
+  const other = list.some(x => x.source === 'GoPlus' && (x.state === 'clean' || x.state === 'warnings'));
+  return list.map(x => x.state !== 'disputed' ? x : other ? { ...x, state: 'warnings' } : { ...x, state: 'danger', detail: 'Cannot be sold (honeypot)' });
 }
 const GOPLUS = { bsc: 56, base: 8453, robinhood: 4663, ethereum: 1 };
 function goplusReport(chain, token) {
   if (!GOPLUS[chain]) return Promise.resolve({ state: 'unknown', detail: 'No free safety check for this chain', source: null });
   return cached('g:' + chain + token, 20 * 60e3, async () => {
     const j = await get(`https://api.gopluslabs.io/api/v1/token_security/${GOPLUS[chain]}?contract_addresses=${token}`, 'goplus', me);
-    if (j.code !== 1) throw new Error('GoPlus is busy');
+    if (j.code !== 1) { broke('goplus', `GoPlus answered code ${j.code}`); throw new Error('GoPlus is busy'); }
     return goplusVerdict(Object.values(j.result || {})[0]);
   });
 }
@@ -280,11 +293,11 @@ async function think(row, s, brain) {
   step('Basics', 'ok', `Liquidity ${usd(d.liq)}, market cap ${usd(d.mcap)}, ${buys} buys and ${sells} sells in the last hour.`);
 
   // 3 Chart
-  let chart = null;
+  let chart = null; const ownChart = samples.length >= 20 && samples[samples.length - 1][0] - samples[0][0] > 25 * 60e3;
   if (row.pair) {
-    try { const cs = await candles(row.chain, row.pair); if (cs.length >= 20 && cs.at(-1).t >= Date.now() - 5 * 60e3 && cs.at(-1).t <= Date.now() && cs.every(c => [c.o,c.h,c.l,c.c].every(v => Number.isFinite(v) && v > 0))) { chart = chartRead(cs, price, s); f.chart = true; } } catch (e) { /* falls back below */ }
+    try { const cs = await candles(row.chain, row.pair, ownChart ? 0 : 14e3); if (cs.length >= 20 && cs.at(-1).t >= Date.now() - 5 * 60e3 && cs.at(-1).t <= Date.now() && cs.every(c => [c.o,c.h,c.l,c.c].every(v => Number.isFinite(v) && v > 0))) { chart = chartRead(cs, price, s); f.chart = true; } } catch (e) { /* falls back below */ }
   }
-  if (!chart && samples.length >= 20 && samples[samples.length - 1][0] - samples[0][0] > 25 * 60e3) {
+  if (!chart && ownChart) {
     chart = chartRead(samples.map(([t, p]) => ({ t, o: p, h: p, l: p, c: p, v: 0 })), price, s);
     chart.volPace = null; chart.own = true;
   }
@@ -382,6 +395,19 @@ async function think(row, s, brain) {
   return { verdict, score: total, base, adj, reason, steps, features: f, price };
 }
 
+// Who is looked at next. Coins with buyers pushing the price up right now take every other place; the rest keep their turn, so none waits
+// for ever. Before Jan 2 a coin waited its turn for an hour or more, and a move is over by then.
+export function hot(d) {
+  const t = d.tx?.h1 || {}, n = (t.buys || 0) + (t.sells || 0), v = d.vol || {}, h1 = +d.pc?.h1 || 0, m5 = +d.pc?.m5 || 0;
+  return n >= 30 && t.buys / n >= 0.53 && h1 >= 3 && h1 <= 150 && m5 > -3 && m5 <= 25 && v.h6 > 0 && (v.h1 || 0) / (v.h6 / 6) >= 1.2;
+}
+export function queue(rows) {
+  const fast = [], rest = [], out = [];
+  for (const r of rows) (hot(parse(r.data, {})) ? fast : rest).push(r);
+  for (let i = 0; out.length < LOOKS && (i < fast.length || i < rest.length); i++) { if (fast[i]) out.push(fast[i]); if (rest[i]) out.push(rest[i]); }
+  return out;
+}
+
 let busy = false;
 export const isNew = (last, out, now) => !last || last.verdict !== out.verdict || out.verdict === 'BUY' || now - last.at >= 15 * 60e3;
 
@@ -402,18 +428,18 @@ async function cycle() {
   const rows = db.prepare('SELECT * FROM candidates WHERE data IS NOT NULL AND samples IS NOT NULL').all()
     .filter(r => s.chains.includes(r.chain) && freshSample(r.samples, now))
     .filter(r => { const wait = r.verdict === 'BASICS' ? RECHECK.BASICS : RECHECK[r.verdict] || 0; return now - (r.checked_at || 0) >= (wait > RECHECK.WATCH && moving(r) ? RECHECK.WATCH : wait); })   // a sudden move is looked at now, not 20 minutes later
-    .sort((a, b) => moving(b) - moving(a) || (a.checked_at ? 1 : 0) - (b.checked_at ? 1 : 0) || (JSON.parse(b.data).trending ? 1 : 0) - (JSON.parse(a.data).trending ? 1 : 0) || a.checked_at - b.checked_at)
-    .slice(0, PER_ROUND);
+    .sort((a, b) => moving(b) - moving(a) || (a.checked_at ? 1 : 0) - (b.checked_at ? 1 : 0) || (JSON.parse(b.data).trending ? 1 : 0) - (JSON.parse(a.data).trending ? 1 : 0) || a.checked_at - b.checked_at);
+  const line = queue(rows);
   if (!rows.length) { me.done('Nothing due; waiting for the Scanner'); return; }
-  let buys = 0, n = 0;
-  for (const r of rows) {
-    if (me.paused || !running()) break;
+  let buys = 0, n = 0, full = 0;
+  for (const r of line) {
+    if (me.paused || !running() || full >= PER_ROUND) break;
     me.beat(`Thinking about ${r.symbol || r.token.slice(0, 6)}`);
     let out;
     try { out = await think(r, s, brain); } catch (e) { me.fail(e, `Could not finish ${r.symbol}`); db.prepare('UPDATE candidates SET checked_at = ? WHERE key = ?').run(now, r.key); continue; }
     if (me.paused || !running() || version() !== v) break;
     if (!freshSample(r.samples)) continue;
-    n++;
+    n++; if (!out.basics) full++;
     const tag = out.basics ? 'BASICS' : out.verdict;
     db.prepare('UPDATE candidates SET checked_at = ?, score = ?, verdict = ?, note = ? WHERE key = ?').run(Date.now(), out.score, tag, out.reason, r.key);
     if (out.basics) continue;   // not worth a decision record; the pool shows the reason

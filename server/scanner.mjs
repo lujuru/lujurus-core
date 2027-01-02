@@ -4,7 +4,7 @@
 //     GeckoTerminal  trending pools on each chain you trade                                    (every 5 min)
 //                    brand-new pools on each chain, to get in early                            (every 3 min)
 //                    the busiest pools on each chain, every exchange, and each launchpad      (one page a minute)
-//     Pump.fun       its most active coins and the one closest to graduating (Solana)          (every 2 min)
+//     Pump.fun       the coins live on its site right now (Solana)                              (every 2 min)
 //     Its own memory: solid coins it saw before, checked again for a comeback (every 5 min, for the Revival lane)
 //   New coins still have to pass the Analyst's age, liquidity and safety checks before anything is bought.
 //   Every minute it refreshes price, liquidity, volume and buyer/seller counts for the whole pool and keeps
@@ -17,7 +17,7 @@ const ROUND = 60e3, META_EVERY = 2 * 60e3, TREND_EVERY = 5 * 60e3, KEEP_MS = 6 *
 let me = null, lastMeta = 0, lastPump = 0;
 const lastTrend = {}, lastNew = {}, lastComeback = {}, lastBusy = {}, busyPage = {};
 // Launchpads with real trading, by GeckoTerminal's name for them. A coin that leaves one for an exchange is found by the busiest-pools pages.
-export const PADS = { solana: ['stonkfun', 'raydium-launchlab', 'letsbonk-fun', 'meteora-dbc', 'bags-fm', 'pump-fun'], bsc: ['four-meme'], base: ['zora-base', 'virtuals-base', 'bankr'], robinhood: ['pons-v3', 'virtuals-robinhood', 'clanker-robinhood'], ethereum: [] };
+export const PADS = { solana: ['stonkfun', 'raydium-launchlab', 'letsbonk-fun', 'meteora-dbc', 'bags-fm', 'pump-fun', 'pumpswap'], bsc: ['four-meme'], base: ['zora-base', 'virtuals-base', 'bankr'], robinhood: ['pons-v3', 'virtuals-robinhood', 'clanker-robinhood'], ethereum: [] };
 const BUSY_PAGES = 5;
 // GeckoTerminal's free limit is shared by every chain, so each round asks for one chain: the one that has waited longest.
 export const turn = (last, chains, every, now) => { const c = chains.filter(x => now - (last[x] || 0) > every).sort((a, b) => (last[a] || 0) - (last[b] || 0))[0]; if (c) last[c] = now; return c ? [c] : []; };
@@ -55,24 +55,22 @@ async function discover(s) {
       catch (e) { if (!e.refused && !e.budget) me.fail(e, 'A DEX Screener list did not answer'); }
     }
   }
-  for (const chain of turn(lastTrend, s.chains, TREND_EVERY, now)) for (const p of await pools(chain, 'trending_pools?page=1', 'trending')) add(chain, p.token, 'trending', { trending: true });
-  for (const chain of turn(lastNew, s.chains, NEW_EVERY, now)) for (const p of await pools(chain, 'new_pools?page=1', 'new pools')) if (p.liq >= s.minLiquidity / 2) add(chain, p.token, 'new pool', { fresh: true });
+  for (const chain of turn(lastTrend, s.chains, TREND_EVERY, now)) for (const p of await pools(chain, 'trending_pools?page=1', 'trending')) add(chain, p.token, 'trending', { trending: true, born: p.born });
+  for (const chain of turn(lastNew, s.chains, NEW_EVERY, now)) for (const p of await pools(chain, 'new_pools?page=1', 'new pools')) if (p.liq >= s.minLiquidity / 2) add(chain, p.token, 'new pool', { fresh: true, born: p.born });
   // The pools with the most trades today on a whole chain: PancakeSwap, Uniswap, Aerodrome, pump.fun and every other exchange or
   // launchpad there. One page of 20 a minute, chains in turn: 5 pages of busiest pools, then each launchpad's own list. This is how a coin nobody paid to promote is still found.
   for (const chain of turn(lastBusy, s.chains, 55e3, now)) {
     const pads = PADS[chain] || [], page = busyPage[chain] = (busyPage[chain] || 0) % (BUSY_PAGES + pads.length) + 1, pad = pads[page - BUSY_PAGES - 1];
     for (const p of await pools(chain, pad ? `dexes/${pad}/pools?page=1&sort=h24_volume_usd_desc` : `pools?page=${page}&sort=h24_tx_count_desc`, 'busiest pools'))
-      if (p.liq >= s.minLiquidity / 2) add(chain, p.token, pad ? 'launchpad' : 'busy pool');
+      if (p.liq >= s.minLiquidity / 2) add(chain, p.token, pad ? 'launchpad' : 'busy pool', { born: p.born });
   }
   if (s.chains.includes('solana') && now - lastPump > PUMP_EVERY) {
     lastPump = now;
     // Pump.fun's own site feed is unofficial and moves between addresses. Try each known address; a 404 or a
     // refusal is not an error (DEX Screener's lists still carry pump.fun coins), it only rests this source.
     const H = { headers: { Origin: 'https://pump.fun', Referer: 'https://pump.fun/', Accept: 'application/json' } };
-    const FEEDS = [
-      ['pump.fun active', ['https://frontend-api-v3.pump.fun/coins/currently-live?offset=0&limit=50&includeNsfw=false', 'https://frontend-api-v3.pump.fun/coins?offset=0&limit=50&sort=last_trade_timestamp&order=DESC&includeNsfw=false', 'https://frontend-api.pump.fun/coins?offset=0&limit=50&sort=last_trade_timestamp&order=DESC&includeNsfw=false']],
-      ['pump.fun king of the hill', ['https://frontend-api-v3.pump.fun/coins/king-of-the-hill?includeNsfw=false', 'https://frontend-api.pump.fun/coins/king-of-the-hill?includeNsfw=false']],
-    ];
+    // Its other lists (last traded, king of the hill) are gone since December. GeckoTerminal's pumpswap and pump-fun pages cover those coins.
+    const FEEDS = [['pump.fun active', ['https://frontend-api-v3.pump.fun/coins/currently-live?offset=0&limit=50&includeNsfw=false']]];
     let any = false;
     for (const [src, urls] of FEEDS) {
       for (const u of urls) {
@@ -120,7 +118,8 @@ function snapshot(p, f) {
   const sites = (info.websites || []).filter(x => x && x.url && !/(^|\.)(x|twitter)\.com\//i.test(x.url));
   return {
     price: num(p.priceUsd), liq: num(p.liquidity && p.liquidity.usd), mcap: num(p.marketCap) ?? num(p.fdv), fdv: num(p.fdv),
-    created: p.pairCreatedAt || null, pc: p.priceChange || {}, tx: p.txns || {}, vol: p.volume || {},
+    // DEX Screener has no age for newer kinds of pools (Aerodrome and others), and without one such a coin could never pass as a day old.
+    created: p.pairCreatedAt || f.born || null, born: f.born || null, pc: p.priceChange || {}, tx: p.txns || {}, vol: p.volume || {},
     socials: socials.length + (sites.length ? 1 : 0), socialTypes: socials.map(x => x.type).filter(Boolean), site: sites[0] ? sites[0].url : null,
     dex: p.dexId, quote: p.quoteToken && p.quoteToken.symbol, url: p.url, image: info.imageUrl || null,
     boosted: !!(f.boosted || (p.boosts && p.boosts.active)), takeover: !!f.takeover, trending: !!f.trending,
@@ -152,8 +151,8 @@ async function cycle() {
       const src = new Set([...(old ? JSON.parse(old.sources || '[]') : []), ...f.sources]);
       if (!old) fresh++;
       up.run(k, f.chain, f.token, now, now, JSON.stringify([...src]));
-      if (old && old.data) { const d = JSON.parse(old.data); d.boosted = d.boosted || !!f.boosted; d.takeover = d.takeover || !!f.takeover; d.trending = !!f.trending || d.trending; db.prepare('UPDATE candidates SET data = ? WHERE key = ?').run(JSON.stringify(d), k); }
-      else if (!old) db.prepare('UPDATE candidates SET data = ? WHERE key = ?').run(JSON.stringify({ boosted: !!f.boosted, takeover: !!f.takeover, trending: !!f.trending }), k);
+      if (old && old.data) { const d = JSON.parse(old.data); d.boosted = d.boosted || !!f.boosted; d.takeover = d.takeover || !!f.takeover; d.trending = !!f.trending || d.trending; d.born = f.born || d.born || null; db.prepare('UPDATE candidates SET data = ? WHERE key = ?').run(JSON.stringify(d), k); }
+      else if (!old) db.prepare('UPDATE candidates SET data = ? WHERE key = ?').run(JSON.stringify({ boosted: !!f.boosted, takeover: !!f.takeover, trending: !!f.trending, born: f.born || null }), k);
     }
     // Drop coins nobody lists any more, except ones a lane holds.
     const held = new Set(db.prepare("SELECT chain || ':' || token k FROM positions WHERE status = 'open'").all().map(r => r.k));

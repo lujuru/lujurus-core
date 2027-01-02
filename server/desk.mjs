@@ -217,7 +217,12 @@ export function events(limit = 60, since = 0) {
 
 /* ---------- outside sources, each with its own budget so free limits always hold ---------- */
 const UA = 'Mozilla/5.0 (compatible; lujurus-desk/1.0)';
-const BUDGET = { dex: 200, dexMeta: 40, gecko: 8, rug: 12, honeypot: 10, goplus: 12, news: 3, pump: 6, chain: 30 };   // requests per minute
+const BUDGET = { dex: 200, dexMeta: 40, gecko: 9, rug: 20, honeypot: 15, goplus: 20, news: 3, pump: 6, chain: 30 };   // requests per minute
+// GeckoTerminal refuses bursts (measured Jan 2: one every 6 s is fine, several at once is a 429), and each refusal used to cost two
+// minutes without charts or lists. Requests to it are spaced out instead. Lists wait for their turn. A chart waits only for a coin whose own
+// price history is still too short to stand in. patient: true, or the most it may wait in ms.
+const GAP = { gecko: 6500 }, turnAt = {};
+export const gapFor = (source, patient, now = Date.now()) => { const g = GAP[source]; if (!g) return 0; const at = Math.max(now, turnAt[source] || 0), wait = at - now; if (wait > (patient === true ? 45e3 : +patient || 0)) return null; turnAt[source] = at + g; return wait; };
 const spent = {}, cool = {};
 export const health = {};   // per source: ok and error counts today, last error
 export function canUse(source) {
@@ -251,6 +256,8 @@ function mark(source, ok, err) {
   if (ok) h.ok++; else { h.err++; h.last = { at: Date.now(), message: String(err).slice(0, 160) }; }
   h.cooling = cool[source] && cool[source] > Date.now() ? cool[source] : 0;
 }
+// A source that answers but says it is too busy: counted as an error, so /bots and the updates show it.
+export const broke = (source, why) => { if (health[source]?.ok) health[source].ok--; mark(source, false, why); };
 // get(url, source, me): me is the calling bot's hub handle, so its card shows its own source use.
 // Two bots asking for the same address at the same moment share one request (and one unit of budget).
 const inflight = new Map();
@@ -278,13 +285,17 @@ export async function rpc(method, params, me) {
   }
   throw last;
 }
-async function getOnce(url, source, me, { as = 'json', ms = 12000, headers = {} } = {}) {
+async function getOnce(url, source, me, { as = 'json', ms = 12000, headers = {}, patient = true, missing = false } = {}) {
   if (!canUse(source)) { const e = new Error(source + ' is resting to stay inside its free limit'); e.budget = true; throw e; }
-  spent[source].push(Date.now());
+  const wait = gapFor(source, patient);
+  if (wait === null) { const e = new Error(source + ' is busy with other questions'); e.budget = true; throw e; }
+  spent[source].push(Date.now() + wait);
+  if (wait) await new Promise(r => setTimeout(r, wait));
   if (me) me.use(source);
   try {
     const r = await fetch(url, { headers: { 'User-Agent': UA, Accept: as === 'json' ? 'application/json' : '*/*', ...headers }, signal: AbortSignal.timeout(ms) });
     if (r.status === 429 || r.status === 403) { cool[source] = Date.now() + (r.status === 403 ? 30 * 60e3 : 120e3); const e = new Error(`${source} refused (${r.status}); resting ${r.status === 403 ? '30 min' : '2 min'}`); e.refused = true; throw e; }
+    if (missing && r.status === 404) { mark(source, true); return null; }   // "I do not know this one" is an answer, not a failure
     if (!r.ok) throw new Error(`${source} answered ${r.status}`);
     const out = as === 'json' ? await r.json() : await r.text();
     mark(source, true);
